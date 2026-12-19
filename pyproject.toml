@@ -1,20 +1,37 @@
 [project]
 name = "claimrepo"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Claims, evidence and visibility for AI agents: a small, deterministic knowledge compiler"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 readme = "README.md"
+authors = [{ name = "Ryan Arman" }]
+keywords = ["ai-agents", "mcp", "knowledge-base", "provenance", "claims", "evidence"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
 
 [project.urls]
 Repository = "https://github.com/ryan-arman/claimrepo"
+Issues = "https://github.com/ryan-arman/claimrepo/issues"
 
 [project.scripts]
 claimrepo = "claimrepo.cli:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+version = { attr = "claimrepo.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

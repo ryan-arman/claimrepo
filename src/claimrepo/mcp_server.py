@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import TextIO
 
+from . import __version__
 from .core import LEVELS, ClaimRepoError, markdown_context, validate_pack, visible_graph
 
 TEXT_FIELDS = (
@@ -200,7 +201,7 @@ class ClaimRepoMCP:
             return None
         try:
             if method == "initialize":
-                result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "claimrepo", "version": "0.1.0"}}
+                result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "claimrepo", "version": __version__}}
             elif method == "ping": result = {}
             elif method == "tools/list": result = {"tools": self.tool_definitions()}
             elif method == "tools/call":

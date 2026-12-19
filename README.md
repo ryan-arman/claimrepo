@@ -21,8 +21,8 @@ Use it alongside retrieval, not instead of it: retrieval finds raw detail, and c
 
 ## Examples
 
-- [`examples/acme`](examples/acme): a tiny fictional pack showing claims, private evidence, tools, procedures, and skills.
-- [`examples/product`](examples/product): a fictional bike light, showing all three visibility levels:
+- [`examples/acme`](https://github.com/ryan-arman/claimrepo/tree/main/examples/acme): a tiny fictional pack showing claims, private evidence, tools, procedures, and skills.
+- [`examples/product`](https://github.com/ryan-arman/claimrepo/tree/main/examples/product): a fictional bike light, showing all three visibility levels:
   - **public:** the product and its claims, including what it is *not* rated for;
   - **private:** the evidence behind those claims, and an unverified claim kept at low confidence with a review date;
   - **confidential:** a retail deal under negotiation and a unit cost ceiling.
@@ -39,6 +39,12 @@ cat /tmp/product-public/model-context.md   # 5 records; claims keep their text, 
 ## Quick start
 
 Requires Python 3.11 or later.
+
+```bash
+pip install claimrepo
+```
+
+To try the example packs or run the tests, work from a clone:
 
 ```bash
 git clone https://github.com/ryan-arman/claimrepo.git
@@ -76,7 +82,7 @@ The server provides visibility-filtered hybrid lexical/fuzzy search, object retr
 
 ### Mount a pack as files with mcpfs
 
-[mcpfs](https://github.com/openai/mcpfs) (an OpenAI developer demo, Linux only) presents any MCP server as a read-only filesystem, so agents that work through a shell can use a pack with ordinary tools: `cat` a context view, or run a claimrepo tool as a command. Nothing claimrepo-specific is needed. Install claimrepo so the `claimrepo` command is on `PATH` (`pip install .`), build mcpfs, then mount the server over stdio:
+[mcpfs](https://github.com/openai/mcpfs) (an OpenAI developer demo, Linux only) presents any MCP server as a read-only filesystem, so agents that work through a shell can use a pack with ordinary tools: `cat` a context view, or run a claimrepo tool as a command. Nothing claimrepo-specific is needed. Install claimrepo so the `claimrepo` command is on `PATH` (`pip install claimrepo`), build mcpfs, then mount the server over stdio:
 
 ```bash
 mkdir -p /tmp/pack
@@ -97,8 +103,8 @@ fusermount3 -u -- /tmp/pack
 
 The claimrepo server loads the pack when it starts, and mcpfs discovers the catalog once at mount time, so remount after editing records or changing the ceiling. Remounting restarts the server.
 
-See [the representation ADR](docs/adr/0001-minimum-semantic-representation.md) and the [object schema](src/claimrepo/schemas/object.schema.json).
+See [the representation ADR](https://github.com/ryan-arman/claimrepo/blob/main/docs/adr/0001-minimum-semantic-representation.md) and the [object schema](https://github.com/ryan-arman/claimrepo/blob/main/src/claimrepo/schemas/object.schema.json).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/ryan-arman/claimrepo/blob/main/LICENSE).
