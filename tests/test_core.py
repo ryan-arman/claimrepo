@@ -52,11 +52,15 @@ class CoreTests(unittest.TestCase):
         ]
         self.assertEqual([o["id"] for o in visible_graph(objects, "public")], ["org.a", "project.a", "org.standalone"])
 
+    def test_folder_without_manifest_fails_usefully(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ClaimRepoError, "no claimrepo.yaml"): validate_pack(Path(tmp))
+
     def test_invalid_shape_and_relationship_fail_usefully(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "knowledge").mkdir()
-            (root / "semantic.yaml").write_text('{"semantic_version":1}')
+            (root / "claimrepo.yaml").write_text('{"format_version":1}')
             bad = {"id":"bad","type":"person","title":"Bad","visibility":"secret","epistemic_status":"asserted","created":"nope","updated":"2026-01-01","mystery":1,"related":["person.missing"]}
             (root / "knowledge" / "bad.yaml").write_text(json.dumps(bad))
             with self.assertRaises(ClaimRepoError) as caught: validate_pack(root)

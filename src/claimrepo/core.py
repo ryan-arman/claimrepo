@@ -25,7 +25,9 @@ def _read_json_yaml(path: Path):
 
 def load_pack(root: Path) -> tuple[dict, list[dict]]:
     root = root.resolve()
-    manifest = _read_json_yaml(root / "semantic.yaml")
+    if not (root / "claimrepo.yaml").is_file():
+        raise ClaimRepoError(f"{root}: not a knowledge pack (no claimrepo.yaml)")
+    manifest = _read_json_yaml(root / "claimrepo.yaml")
     objects = []
     for folder in ("knowledge", "work"):
         base = root / folder
@@ -79,8 +81,8 @@ def _check(value, schema, path):
 
 def validate_pack(root: Path, schema_path: Path | None = None) -> list[dict]:
     manifest, raw = load_pack(root)
-    if manifest.get("semantic_version") != 1:
-        raise ClaimRepoError(f"{root}/semantic.yaml: semantic_version must be 1")
+    if manifest.get("format_version") != 1:
+        raise ClaimRepoError(f"{root}/claimrepo.yaml: format_version must be 1")
     if schema_path is None:
         schema_path = Path(__file__).resolve().parent / "schemas" / "object.schema.json"
     schema = json.loads(schema_path.read_text())
@@ -162,7 +164,7 @@ def build(root: Path, output: Path, audience: str = "private") -> dict:
     objects = validate_pack(root)
     graph = visible_graph(objects, audience)
     output.mkdir(parents=True, exist_ok=True)
-    payload = {"semantic_version": 1, "audience": audience, "objects": graph}
+    payload = {"format_version": 1, "audience": audience, "objects": graph}
     encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     (output / "knowledge.json").write_text(encoded)
     (output / "model-context.md").write_text(markdown_context(graph, f"Knowledge context ({audience})"))

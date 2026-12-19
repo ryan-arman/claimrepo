@@ -51,7 +51,7 @@ claimrepo build examples/acme --output /tmp/acme-build
 python3 -m unittest discover -s tests
 ```
 
-A knowledge pack has a `semantic.yaml` manifest and JSON-compatible YAML files below `knowledge/` or `work/`. JSON is valid YAML, so the bootstrap needs no third-party runtime dependency. Install a YAML parser later if block-style YAML becomes important.
+A knowledge pack has a `claimrepo.yaml` manifest and JSON-compatible YAML files below `knowledge/` or `work/`. JSON is valid YAML, so the bootstrap needs no third-party runtime dependency. Install a YAML parser later if block-style YAML becomes important.
 
 To create your own pack, copy `examples/acme`, assign stable dotted IDs, record claims separately from evidence, and set `visibility` on every renderable object. Use `public`, `private`, or `confidential`. Public builds include only public objects and only relationships whose targets are also public.
 
