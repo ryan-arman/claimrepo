@@ -1,0 +1,5 @@
+[
+  {"id": "evidence.battery-test", "type": "evidence", "title": "Battery bench test", "summary": "Fictional bench test of ten units.", "source_locator": "store.lab:battery/bench-test.md", "visibility": "private", "epistemic_status": "observed", "created": "2026-01-20", "updated": "2026-01-20"},
+  {"id": "evidence.spray-test", "type": "evidence", "title": "Water spray test", "summary": "Fictional spray test; no immersion test was run.", "source_locator": "store.lab:water/spray-test.md", "visibility": "private", "epistemic_status": "observed", "created": "2026-01-22", "updated": "2026-01-22"},
+  {"id": "evidence.forum-post", "type": "evidence", "title": "Forum comparison", "summary": "Fictional forum post comparing lights by eye, without measurements.", "source_locator": "store.lab:notes/forum-post.md", "visibility": "private", "epistemic_status": "observed", "created": "2026-02-02", "updated": "2026-02-02"}
+]

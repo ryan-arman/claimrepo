@@ -1,0 +1,227 @@
+"""Small stdio MCP adapter for claimrepo knowledge packs."""
+from __future__ import annotations
+
+import json
+import math
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import TextIO
+
+from .core import LEVELS, ClaimRepoError, markdown_context, validate_pack, visible_graph
+
+TEXT_FIELDS = (
+    "title", "summary", "claim_text", "description", "decision", "rationale",
+    "role", "kind", "status", "tags", "subject", "project", "source_ref", "related",
+)
+
+
+def _terms(value: str) -> set[str]:
+    """Return deterministic word and character features for fuzzy retrieval."""
+    words = re.findall(r"[a-z0-9]+", value.lower())
+    features = {word for word in words if len(word) > 2}
+    compact = " ".join(words)
+    features.update(f"~{compact[i:i + 3]}" for i in range(max(0, len(compact) - 2)))
+    return features
+
+
+def _cosine(left: set[str], right: set[str]) -> float:
+    if not left or not right:
+        return 0.0
+    return len(left & right) / math.sqrt(len(left) * len(right))
+
+
+class ClaimRepoMCP:
+    def __init__(self, pack: Path, locations: Path | None = None, default_audience: str = "private", max_audience: str = "private", allowed_runners: tuple[str, ...] = ()):
+        self.pack = pack.resolve()
+        self.objects = validate_pack(self.pack)
+        self.by_id = {obj["id"]: obj for obj in self.objects}
+        self.default_audience = default_audience
+        self.max_audience = max_audience
+        if LEVELS[default_audience] > LEVELS[max_audience]:
+            raise ClaimRepoError("default audience cannot exceed the server visibility ceiling")
+        self.allowed_runners = set(allowed_runners)
+        self.locations = self._load_locations(locations)
+
+    @staticmethod
+    def _load_locations(path: Path | None) -> dict[str, str]:
+        if not path or not path.exists():
+            return {}
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+            raise ClaimRepoError("locations must be a JSON object mapping stable IDs to paths")
+        return data
+
+    def _audience(self, arguments: dict) -> str:
+        audience = arguments.get("audience", self.default_audience)
+        if audience not in LEVELS:
+            raise ClaimRepoError(f"invalid audience {audience!r}")
+        if LEVELS[audience] > LEVELS[self.max_audience]:
+            raise ClaimRepoError(f"audience {audience!r} exceeds this server's visibility ceiling")
+        return audience
+
+    def _visible(self, arguments: dict) -> list[dict]:
+        return visible_graph(self.objects, self._audience(arguments))
+
+    def _object(self, object_id: str, audience: str) -> dict:
+        visible = {obj["id"]: obj for obj in visible_graph(self.objects, audience)}
+        if object_id not in visible:
+            raise ClaimRepoError(f"object {object_id!r} is unavailable at audience {audience!r}")
+        return visible[object_id]
+
+    @staticmethod
+    def _text(obj: dict) -> str:
+        return " ".join(str(obj.get(key, "")) for key in TEXT_FIELDS).lower()
+
+    def search(self, query: str, audience: str, limit: int = 10, types: list[str] | None = None) -> list[dict]:
+        words = {term for term in re.findall(r"[a-z0-9]+", query.lower()) if len(term) > 2}
+        query_features = _terms(query)
+        scored = []
+        for obj in visible_graph(self.objects, audience):
+            if types and obj["type"] not in types:
+                continue
+            text = self._text(obj)
+            lexical = sum(3 if term in obj["title"].lower() else 1 for term in words if term in text)
+            fuzzy = _cosine(query_features, _terms(text))
+            score = lexical + fuzzy * 4
+            if lexical or fuzzy >= 0.08:
+                scored.append((score, obj))
+        return [obj for _, obj in sorted(scored, key=lambda pair: (-pair[0], pair[1]["id"]))[:max(1, min(limit, 50))]]
+
+    def grounded_context(self, query: str, audience: str, limit: int = 8) -> dict:
+        matches = self.search(query, audience, limit)
+        visible = {obj["id"]: obj for obj in visible_graph(self.objects, audience)}
+        items = []
+        for obj in matches:
+            evidence = [visible[eid] for eid in obj.get("supported_by", []) if eid in visible]
+            items.append({
+                "id": obj["id"],
+                "type": obj["type"],
+                "title": obj["title"],
+                "text": obj.get("claim_text") or obj.get("summary") or obj.get("description") or obj.get("decision") or str(obj.get("value", "")),
+                "confidence": obj.get("confidence"),
+                "epistemic_status": obj.get("epistemic_status"),
+                "source_ref": obj.get("source_ref"),
+                "source_locator": obj.get("source_locator"),
+                "remote_url": obj.get("remote_url"),
+                "supported_by": [
+                    {"id": item["id"], "title": item["title"], "summary": item.get("summary", ""), "source_locator": item.get("source_locator"), "remote_url": item.get("remote_url")}
+                    for item in evidence
+                ],
+            })
+        return {"query": query, "audience": audience, "items": items}
+
+    def _resolve_locator(self, locator: str) -> Path:
+        location_id, separator, relative = locator.partition(":")
+        if not separator or location_id not in self.locations:
+            raise ClaimRepoError("instruction source is not configured on this machine")
+        root = Path(self.locations[location_id]).resolve()
+        path = (root / relative).resolve()
+        if path != root and root not in path.parents:
+            raise ClaimRepoError("instruction locator escapes its configured store")
+        if not path.is_file():
+            raise ClaimRepoError("instruction source does not exist")
+        return path
+
+    def tool_definitions(self) -> list[dict]:
+        audience = {"type": "string", "enum": list(LEVELS), "description": "Visibility ceiling; defaults to private."}
+        definitions = [
+            ("search_knowledge", "Search grounded claimrepo objects.", {"query": {"type": "string"}, "audience": audience, "types": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, ["query"]),
+            ("get_object", "Get one object with visibility-filtered relationships.", {"id": {"type": "string"}, "audience": audience}, ["id"]),
+            ("list_objects", "List objects by type and optional status.", {"type": {"type": "string"}, "status": {"type": "string"}, "audience": audience, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
+            ("get_context", "Build compact Markdown context for a question or task.", {"query": {"type": "string"}, "audience": audience, "limit": {"type": "integer", "minimum": 1, "maximum": 30}}, ["query"]),
+            ("get_grounded_context", "Return structured claims and visible supporting evidence for a question or task.", {"query": {"type": "string"}, "audience": audience, "limit": {"type": "integer", "minimum": 1, "maximum": 30}}, ["query"]),
+            ("get_instructions", "Read the registered Markdown instructions for a visible tool, procedure, or skill.", {"id": {"type": "string"}, "audience": audience}, ["id"]),
+            ("prepare_capability", "Return execution mode, risk, requirements, and instruction source without running anything.", {"id": {"type": "string"}, "audience": audience}, ["id"]),
+        ]
+        if self.allowed_runners:
+            definitions.append(("run_capability", "Run an explicitly allowlisted read-only capability.", {"id": {"type": "string"}, "query": {"type": "string"}, "audience": audience}, ["id", "query"]))
+        return [{"name": name, "description": description, "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": False}} for name, description, properties, required in definitions]
+
+    def call_tool(self, name: str, arguments: dict) -> object:
+        audience = self._audience(arguments)
+        if name == "search_knowledge":
+            return self.search(str(arguments.get("query", "")), audience, int(arguments.get("limit", 10)), arguments.get("types"))
+        if name == "get_object":
+            return self._object(str(arguments.get("id", "")), audience)
+        if name == "list_objects":
+            objects = self._visible(arguments)
+            if arguments.get("type"): objects = [obj for obj in objects if obj["type"] == arguments["type"]]
+            if arguments.get("status"): objects = [obj for obj in objects if obj.get("status") == arguments["status"]]
+            return objects[:max(1, min(int(arguments.get("limit", 100)), 200))]
+        if name == "get_context":
+            matches = self.search(str(arguments.get("query", "")), audience, int(arguments.get("limit", 12)))
+            return markdown_context(matches, f"Knowledge context for: {arguments['query']}")
+        if name == "get_grounded_context":
+            return self.grounded_context(str(arguments.get("query", "")), audience, int(arguments.get("limit", 8)))
+        if name in {"get_instructions", "prepare_capability", "run_capability"}:
+            obj = self._object(str(arguments.get("id", "")), audience)
+            if obj["type"] not in {"tool", "procedure", "skill"}:
+                raise ClaimRepoError("object is not a capability")
+            if name == "prepare_capability":
+                fields = ("id", "title", "summary", "execution_mode", "runner", "risk_level", "requires_confirmation", "platforms", "input_hints", "instructions_locator", "related")
+                return {field: obj[field] for field in fields if field in obj}
+            if name == "get_instructions":
+                locator = obj.get("instructions_locator")
+                if not locator: raise ClaimRepoError("capability has no registered instruction source")
+                content = self._resolve_locator(locator).read_text()
+                return {"id": obj["id"], "locator": locator, "content": content[:100_000], "truncated": len(content) > 100_000}
+            runner = obj.get("runner")
+            if runner not in self.allowed_runners or obj.get("risk_level") != "read_only" or obj.get("requires_confirmation", True):
+                raise ClaimRepoError("capability is not allowlisted for unattended read-only execution")
+            if runner != "mdfind":
+                raise ClaimRepoError(f"runner {runner!r} has no installed adapter")
+            query = str(arguments.get("query", "")).strip()
+            if not query or len(query) > 200: raise ClaimRepoError("query must contain 1–200 characters")
+            result = subprocess.run(["mdfind", query], capture_output=True, text=True, timeout=15, check=False)
+            paths = [line for line in result.stdout.splitlines() if line][:100]
+            return {"results": paths, "count": len(paths), "truncated": len(paths) == 100}
+        raise ClaimRepoError(f"unknown tool {name!r}")
+
+    def resources(self) -> list[dict]:
+        return [
+            {"uri": f"claimrepo://context/{audience}", "name": f"Knowledge context ({audience})", "description": f"Visibility-filtered claimrepo context at the {audience} ceiling.", "mimeType": "text/markdown"}
+            for audience in LEVELS if LEVELS[audience] <= LEVELS[self.max_audience]
+        ]
+
+    def read_resource(self, uri: str) -> dict:
+        prefix = "claimrepo://context/"
+        if not uri.startswith(prefix) or uri[len(prefix):] not in LEVELS:
+            raise ClaimRepoError(f"unknown resource {uri!r}")
+        audience = uri[len(prefix):]
+        if LEVELS[audience] > LEVELS[self.max_audience]:
+            raise ClaimRepoError(f"resource exceeds this server's visibility ceiling")
+        return {"uri": uri, "mimeType": "text/markdown", "text": markdown_context(visible_graph(self.objects, audience), f"Knowledge context ({audience})")}
+
+    def handle(self, request: dict) -> dict | None:
+        method, request_id = request.get("method"), request.get("id")
+        if request_id is None:
+            return None
+        try:
+            if method == "initialize":
+                result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "claimrepo", "version": "0.1.0"}}
+            elif method == "ping": result = {}
+            elif method == "tools/list": result = {"tools": self.tool_definitions()}
+            elif method == "tools/call":
+                params = request.get("params", {})
+                payload = self.call_tool(params.get("name", ""), params.get("arguments", {}))
+                result = {"content": [{"type": "text", "text": payload if isinstance(payload, str) else json.dumps(payload, indent=2)}], "isError": False}
+            elif method == "resources/list": result = {"resources": self.resources()}
+            elif method == "resources/read": result = {"contents": [self.read_resource(request.get("params", {}).get("uri", ""))]}
+            elif method == "prompts/list": result = {"prompts": []}
+            else: return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": f"method not found: {method}"}}
+            return {"jsonrpc": "2.0", "id": request_id, "result": result}
+        except (ClaimRepoError, ValueError, TypeError) as exc:
+            return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": str(exc)}}
+
+    def serve(self, source: TextIO = sys.stdin, sink: TextIO = sys.stdout) -> None:
+        for line in source:
+            try:
+                request = json.loads(line)
+                response = self.handle(request)
+            except json.JSONDecodeError as exc:
+                response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
+            if response is not None:
+                sink.write(json.dumps(response, separators=(",", ":")) + "\n")
+                sink.flush()

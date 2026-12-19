@@ -1,0 +1,3 @@
+[
+  {"id": "task.verify-brightness", "type": "task", "title": "Measure brightness against rivals", "status": "ready", "project": "project.glowpost", "related": ["claim.glowpost.brightest"], "summary": "Measure before using the claim anywhere.", "visibility": "private", "epistemic_status": "asserted", "created": "2026-02-02", "updated": "2026-02-02"}
+]

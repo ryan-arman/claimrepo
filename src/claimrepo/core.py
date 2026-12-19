@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import date
+from pathlib import Path
+
+REFERENCE_FIELDS = {"supported_by", "derived_from", "supersedes", "related", "repositories", "objectives", "dependencies", "outputs"}
+SINGLE_REFERENCE_FIELDS = {"organization", "project", "subject", "source_ref", "event_for"}
+
+LEVELS = {"public": 0, "private": 1, "confidential": 2}
+
+
+class ClaimRepoError(Exception):
+    pass
+
+
+def _read_json_yaml(path: Path):
+    try:
+        return json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise ClaimRepoError(f"{path}: expected JSON-compatible YAML: {exc.msg} at line {exc.lineno}, column {exc.colno}") from exc
+
+
+def load_pack(root: Path) -> tuple[dict, list[dict]]:
+    root = root.resolve()
+    manifest = _read_json_yaml(root / "semantic.yaml")
+    objects = []
+    for folder in ("knowledge", "work"):
+        base = root / folder
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*.yaml")):
+            payload = _read_json_yaml(path)
+            records = payload if isinstance(payload, list) else [payload]
+            for record in records:
+                if not isinstance(record, dict):
+                    raise ClaimRepoError(f"{path}: each semantic object must be a mapping")
+                record = dict(record)
+                record["_source_file"] = str(path.relative_to(root))
+                objects.append(record)
+    return manifest, objects
+
+
+def _check(value, schema, path):
+    allowed = {"type", "required", "additionalProperties", "properties", "items", "enum", "pattern", "minLength", "minimum", "maximum", "format", "$schema", "title"}
+    unknown = set(schema) - allowed
+    if unknown:
+        raise ClaimRepoError(f"schema uses unsupported keywords at {path}: {sorted(unknown)}")
+    typ = schema.get("type")
+    types = {"object": dict, "array": list, "string": str, "number": (int, float), "boolean": bool}
+    if typ and not isinstance(value, types[typ]):
+        return [f"{path}: expected {typ}, got {type(value).__name__}"]
+    errors = []
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append(f"{path}: {value!r} is not one of {schema['enum']}")
+    if isinstance(value, str):
+        if len(value) < schema.get("minLength", 0): errors.append(f"{path}: must not be empty")
+        if "pattern" in schema and not re.match(schema["pattern"], value): errors.append(f"{path}: {value!r} does not match {schema['pattern']}")
+        if schema.get("format") == "date":
+            try: date.fromisoformat(value)
+            except ValueError: errors.append(f"{path}: {value!r} is not an ISO date")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value < schema.get("minimum", value): errors.append(f"{path}: below minimum")
+        if value > schema.get("maximum", value): errors.append(f"{path}: above maximum")
+    if isinstance(value, list) and "items" in schema:
+        for i, item in enumerate(value): errors += _check(item, schema["items"], f"{path}[{i}]")
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        for key in schema.get("required", []):
+            if key not in value: errors.append(f"{path}: missing required field {key!r}")
+        if schema.get("additionalProperties") is False:
+            for key in set(value) - set(props): errors.append(f"{path}: unsupported field {key!r}")
+        for key, item in value.items():
+            if key in props: errors += _check(item, props[key], f"{path}.{key}")
+    return errors
+
+
+def validate_pack(root: Path, schema_path: Path | None = None) -> list[dict]:
+    manifest, raw = load_pack(root)
+    if manifest.get("semantic_version") != 1:
+        raise ClaimRepoError(f"{root}/semantic.yaml: semantic_version must be 1")
+    if schema_path is None:
+        schema_path = Path(__file__).resolve().parent / "schemas" / "object.schema.json"
+    schema = json.loads(schema_path.read_text())
+    errors, clean, by_id = [], [], {}
+    for raw_obj in raw:
+        obj = {k: v for k, v in raw_obj.items() if k != "_source_file"}
+        source = raw_obj["_source_file"]
+        errors += _check(obj, schema, source)
+        oid = obj.get("id")
+        if oid in by_id: errors.append(f"{source}: duplicate id {oid!r}; first seen in {by_id[oid]}")
+        else: by_id[oid] = source
+        clean.append(obj)
+    ids = set(by_id)
+    for obj in clean:
+        for field in REFERENCE_FIELDS:
+            for ref in obj.get(field, []):
+                if ref not in ids: errors.append(f"{obj.get('id')}.{field}: broken relationship to {ref!r}")
+        for field in SINGLE_REFERENCE_FIELDS:
+            ref = obj.get(field)
+            if ref and ref not in ids: errors.append(f"{obj.get('id')}.{field}: broken relationship to {ref!r}")
+        if obj.get("type") == "task" and obj.get("status") not in {"proposed", "ready", "in_progress", "blocked", "completed", "cancelled"}:
+            errors.append(f"{obj.get('id')}.status: invalid task lifecycle state {obj.get('status')!r}")
+    if errors: raise ClaimRepoError("validation failed:\n- " + "\n- ".join(errors))
+    return sorted(clean, key=lambda x: x["id"])
+
+
+def _references(obj: dict) -> set[str]:
+    refs = {ref for field in REFERENCE_FIELDS for ref in obj.get(field, [])}
+    return refs | {obj[field] for field in SINGLE_REFERENCE_FIELDS if obj.get(field)}
+
+
+def withheld_ids(objects: list[dict], audience: str) -> list[str]:
+    """IDs the audience may see by label, but whose presence would hint at hidden records.
+
+    A record is withheld when a hidden record refers to it and it has no
+    relationship, in either direction, with any other visible record.
+    """
+    if audience not in LEVELS: raise ClaimRepoError(f"invalid audience {audience!r}")
+    visible = {o["id"] for o in objects if LEVELS[o["visibility"]] <= LEVELS[audience]}
+    linked, exposed = set(), set()
+    for obj in objects:
+        targets = (_references(obj) & visible) - {obj["id"]}
+        if obj["id"] not in visible:
+            exposed |= targets
+        elif targets:
+            linked |= targets | {obj["id"]}
+    return sorted(exposed - linked)
+
+
+def visible_graph(objects: list[dict], audience: str) -> list[dict]:
+    withheld = set(withheld_ids(objects, audience))
+    included = [o for o in objects if LEVELS[o["visibility"]] <= LEVELS[audience] and o["id"] not in withheld]
+    ids = {o["id"] for o in included}
+    result = []
+    for obj in included:
+        item = dict(obj)
+        for field in REFERENCE_FIELDS:
+            if field in item: item[field] = [ref for ref in item[field] if ref in ids]
+        for field in SINGLE_REFERENCE_FIELDS:
+            if field in item and item[field] not in ids: item.pop(field)
+        result.append(item)
+    return result
+
+
+def markdown_context(objects: list[dict], title: str) -> str:
+    groups = {}
+    for obj in objects: groups.setdefault(obj["type"], []).append(obj)
+    lines = [f"# {title}", "", "Generated by claimrepo. Edit source records, not this file.", ""]
+    for typ in sorted(groups):
+        lines += [f"## {typ.replace('_', ' ').title()}", ""]
+        for obj in groups[typ]:
+            text = obj.get("summary") or obj.get("claim_text") or obj.get("description") or str(obj.get("value", ""))
+            lines.append(f"- **{obj['title']}** (`{obj['id']}`): {text}".rstrip())
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def build(root: Path, output: Path, audience: str = "private") -> dict:
+    objects = validate_pack(root)
+    graph = visible_graph(objects, audience)
+    output.mkdir(parents=True, exist_ok=True)
+    payload = {"semantic_version": 1, "audience": audience, "objects": graph}
+    encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    (output / "knowledge.json").write_text(encoded)
+    (output / "model-context.md").write_text(markdown_context(graph, f"Knowledge context ({audience})"))
+    return {"objects": len(graph), "withheld": withheld_ids(objects, audience), "sha256": hashlib.sha256(encoded.encode()).hexdigest()}

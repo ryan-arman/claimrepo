@@ -1,0 +1,4 @@
+[
+  {"id": "org.tessamark", "type": "organization", "title": "Tessamark", "summary": "A fictional retail chain. Labeled public, but only confidential records refer to it, so builds below confidential withhold it.", "visibility": "public", "epistemic_status": "asserted", "created": "2026-02-10", "updated": "2026-02-10"},
+  {"id": "opportunity.tessamark.retail", "type": "opportunity", "title": "Tessamark retail deal", "organization": "org.tessamark", "project": "project.glowpost", "status": "negotiating", "summary": "Tessamark may stock Glowpost in its stores.", "visibility": "confidential", "epistemic_status": "observed", "created": "2026-02-10", "updated": "2026-02-10"}
+]
