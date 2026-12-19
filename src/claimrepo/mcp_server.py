@@ -11,6 +11,7 @@ from typing import TextIO
 
 from . import __version__
 from .core import LEVELS, ClaimRepoError, markdown_context, validate_pack, visible_graph
+from .writer import PackWriter
 
 TEXT_FIELDS = (
     "title", "summary", "claim_text", "description", "decision", "rationale",
@@ -34,7 +35,7 @@ def _cosine(left: set[str], right: set[str]) -> float:
 
 
 class ClaimRepoMCP:
-    def __init__(self, pack: Path, locations: Path | None = None, default_audience: str = "private", max_audience: str = "private", allowed_runners: tuple[str, ...] = ()):
+    def __init__(self, pack: Path, locations: Path | None = None, default_audience: str = "private", max_audience: str = "private", allowed_runners: tuple[str, ...] = (), allow_write: bool = False, allow_public_write: bool = False):
         self.pack = pack.resolve()
         self.objects = validate_pack(self.pack)
         self.by_id = {obj["id"]: obj for obj in self.objects}
@@ -43,6 +44,8 @@ class ClaimRepoMCP:
         if LEVELS[default_audience] > LEVELS[max_audience]:
             raise ClaimRepoError("default audience cannot exceed the server visibility ceiling")
         self.allowed_runners = set(allowed_runners)
+        self.writer = PackWriter(self.pack, max_audience, allow_public_write) if allow_write or allow_public_write else None
+        self.author = "agent"
         self.locations = self._load_locations(locations)
 
     @staticmethod
@@ -106,6 +109,7 @@ class ClaimRepoMCP:
                 "source_ref": obj.get("source_ref"),
                 "source_locator": obj.get("source_locator"),
                 "remote_url": obj.get("remote_url"),
+                **({"written_by": obj["written_by"]} if "written_by" in obj else {}),
                 "supported_by": [
                     {"id": item["id"], "title": item["title"], "summary": item.get("summary", ""), "source_locator": item.get("source_locator"), "remote_url": item.get("remote_url")}
                     for item in evidence
@@ -138,9 +142,39 @@ class ClaimRepoMCP:
         ]
         if self.allowed_runners:
             definitions.append(("run_capability", "Run an explicitly allowlisted read-only capability.", {"id": {"type": "string"}, "query": {"type": "string"}, "audience": audience}, ["id", "query"]))
-        return [{"name": name, "description": description, "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": False}} for name, description, properties, required in definitions]
+        tools = [{"name": name, "description": description, "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": False}} for name, description, properties, required in definitions]
+        return tools + (self._write_definitions() if self.writer else [])
+
+    def _write_definitions(self) -> list[dict]:
+        public = "Public records can be changed and published on this server." if self.writer.allow_public else "You cannot publish a record or change a public one; to correct a public claim, add a new claim that lists it under supersedes."
+        add = (
+            "Add one record to the pack. Search first so you do not duplicate one. Required fields: id (such as claim.topic.name), type, title, epistemic_status "
+            "(observed: directly measured or documented; asserted: someone stated it; interpreted: your inference). A claim also needs claim_text and an honest confidence from 0 to 1. "
+            "Add the evidence record first, then list its id under the claim's supported_by; an observed claim must have evidence. Record only what the user or a source supports. "
+            "Dates and authorship are filled in for you. Visibility defaults to this server's ceiling. " + public)
+        update = (
+            "Change fields on one record. Read it first. Send only the fields to change; null removes an optional field. A list replaces the whole list. "
+            "When new evidence changes a claim, update its text, confidence, epistemic_status and supported_by together. You cannot change id or type, or make a record more visible. " + public)
+        fields = {"type": "object", "description": "Record fields as in the pack format."}
+        return [
+            {"name": "add_record", "description": add, "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+             "inputSchema": {"type": "object", "properties": {"record": fields}, "required": ["record"], "additionalProperties": False}},
+            {"name": "update_record", "description": update, "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+             "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "changes": fields}, "required": ["id", "changes"], "additionalProperties": False}},
+        ]
+
+    def _write(self, name: str, arguments: dict) -> dict:
+        if name == "add_record":
+            result = self.writer.add(arguments.get("record"), self.author)
+        else:
+            result = self.writer.update(str(arguments.get("id", "")), arguments.get("changes"), self.author)
+        self.objects = validate_pack(self.pack)
+        self.by_id = {obj["id"]: obj for obj in self.objects}
+        return {"saved": True, "record": result}
 
     def call_tool(self, name: str, arguments: dict) -> object:
+        if self.writer and name in {"add_record", "update_record"}:
+            return self._write(name, arguments)
         audience = self._audience(arguments)
         if name == "search_knowledge":
             return self.search(str(arguments.get("query", "")), audience, int(arguments.get("limit", 10)), arguments.get("types"))
@@ -201,6 +235,9 @@ class ClaimRepoMCP:
             return None
         try:
             if method == "initialize":
+                client = request.get("params", {}).get("clientInfo", {}).get("name", "")
+                client = re.sub(r"[^A-Za-z0-9._ -]", "", str(client))[:60].strip()
+                self.author = f"agent:{client}" if client else "agent"
                 result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "claimrepo", "version": __version__}}
             elif method == "ping": result = {}
             elif method == "tools/list": result = {"tools": self.tool_definitions()}
@@ -215,6 +252,8 @@ class ClaimRepoMCP:
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
         except (ClaimRepoError, ValueError, TypeError) as exc:
             return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": str(exc)}}
+        except OSError as exc:
+            return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32603, "message": f"file error: {exc.strerror}"}}
 
     def serve(self, source: TextIO = sys.stdin, sink: TextIO = sys.stdout) -> None:
         for line in source:

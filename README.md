@@ -86,7 +86,37 @@ Many other MCP clients use a config like this:
 
 Now ask: *"Is Glowpost waterproof? Check glowpost before you answer."* Then change both flags to `private`, reconnect, and ask whether it's the brightest light in its class.
 
-Agents get read-only tools to search, fetch a record, and pull context with its evidence. They cannot change your records.
+Agents get tools to search, fetch a record, and pull context with its evidence. They cannot change your records unless you let them.
+
+## Let agents keep it up to date
+
+Start the server with `--allow-write`, and agents can also add and correct records:
+
+```bash
+claude mcp add glowpost-team -- claimrepo serve-mcp "$PWD/examples/product" \
+  --default-audience private --max-audience private --allow-write
+```
+
+We told a live agent (Codex) that the lab had measured Glowpost against six rivals and it came second. It added the lab report as evidence, then corrected the claim from the example above:
+
+| | Before | After |
+|---|---|---|
+| Claim | "Glowpost is the brightest light in its price range." | "Glowpost ranked second in brightness among seven similarly priced lights tested with a lux meter." |
+| Confidence | 0.4 | 0.95 |
+| Evidence | A forum post | The lab report |
+| Written by | | `agent:codex-mcp-client` |
+
+It also closed the open task to measure brightness. The edits are ordinary file changes, so you review them with `git diff` and undo them with Git.
+
+**What agents can't do, even with writing on:**
+
+- change or publish a public record, unless you also pass `--allow-public-write`;
+- make any record more visible;
+- change or link to a record they aren't cleared to see;
+- call a claim "observed" without linking evidence;
+- add or edit tools, procedures and skills, rewrite status history, or delete records.
+
+claimrepo checks the form of a claim, not whether it is true. An agent that reads untrusted text can be talked into recording something false, so review its changes before you rely on them.
 
 ## Write your own
 
@@ -146,10 +176,11 @@ Every record is `public`, `private` or `confidential`. For a given audience, cla
 ### Server options
 
 - `--max-audience` is the most a caller can ever see; `--default-audience` is what they get without asking. Both default to `private`.
+- `--allow-write` lets agents add and change private and confidential records. `--allow-public-write` adds public ones. Both are off by default.
 - `--locations FILE` maps source names to local folders, so agents can read the instructions attached to a tool, procedure or skill.
 - `--allow-runner` lets agents run a capability. It is off by default, and only read-only file search on macOS (`mdfind`) is supported.
 
-The server reads the pack when it starts, so restart it after editing records.
+The server reads the pack when it starts and after its own writes. Restart it when someone else edits the records.
 
 ## Status
 

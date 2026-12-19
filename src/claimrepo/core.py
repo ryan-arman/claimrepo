@@ -9,6 +9,7 @@ from pathlib import Path
 REFERENCE_FIELDS = {"supported_by", "derived_from", "supersedes", "related", "repositories", "objectives", "dependencies", "outputs"}
 SINGLE_REFERENCE_FIELDS = {"organization", "project", "subject", "source_ref", "event_for"}
 
+TASK_STATES = ("proposed", "ready", "in_progress", "blocked", "completed", "cancelled")
 LEVELS = {"public": 0, "private": 1, "confidential": 2}
 
 
@@ -18,7 +19,7 @@ class ClaimRepoError(Exception):
 
 def _read_json_yaml(path: Path):
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ClaimRepoError(f"{path}: expected JSON-compatible YAML: {exc.msg} at line {exc.lineno}, column {exc.colno}") from exc
 
@@ -52,14 +53,14 @@ def _check(value, schema, path):
         raise ClaimRepoError(f"schema uses unsupported keywords at {path}: {sorted(unknown)}")
     typ = schema.get("type")
     types = {"object": dict, "array": list, "string": str, "number": (int, float), "boolean": bool}
-    if typ and not isinstance(value, types[typ]):
+    if typ and (not isinstance(value, types[typ]) or (typ == "number" and isinstance(value, bool))):
         return [f"{path}: expected {typ}, got {type(value).__name__}"]
     errors = []
     if "enum" in schema and value not in schema["enum"]:
         errors.append(f"{path}: {value!r} is not one of {schema['enum']}")
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0): errors.append(f"{path}: must not be empty")
-        if "pattern" in schema and not re.match(schema["pattern"], value): errors.append(f"{path}: {value!r} does not match {schema['pattern']}")
+        if "pattern" in schema and not re.fullmatch(schema["pattern"], value): errors.append(f"{path}: {value!r} does not match {schema['pattern']}")
         if schema.get("format") == "date":
             try: date.fromisoformat(value)
             except ValueError: errors.append(f"{path}: {value!r} is not an ISO date")
@@ -81,6 +82,10 @@ def _check(value, schema, path):
 
 def validate_pack(root: Path, schema_path: Path | None = None) -> list[dict]:
     manifest, raw = load_pack(root)
+    return validate_records(root, manifest, raw, schema_path)
+
+
+def validate_records(root: Path, manifest: dict, raw: list[dict], schema_path: Path | None = None) -> list[dict]:
     if manifest.get("format_version") != 1:
         raise ClaimRepoError(f"{root}/claimrepo.yaml: format_version must be 1")
     if schema_path is None:
@@ -103,8 +108,8 @@ def validate_pack(root: Path, schema_path: Path | None = None) -> list[dict]:
         for field in SINGLE_REFERENCE_FIELDS:
             ref = obj.get(field)
             if ref and ref not in ids: errors.append(f"{obj.get('id')}.{field}: broken relationship to {ref!r}")
-        if obj.get("type") == "task" and obj.get("status") not in {"proposed", "ready", "in_progress", "blocked", "completed", "cancelled"}:
-            errors.append(f"{obj.get('id')}.status: invalid task lifecycle state {obj.get('status')!r}")
+        if obj.get("type") == "task" and obj.get("status") not in TASK_STATES:
+            errors.append(f"{obj.get('id')}.status: invalid task lifecycle state {obj.get('status')!r}; use one of {', '.join(TASK_STATES)}")
     if errors: raise ClaimRepoError("validation failed:\n- " + "\n- ".join(errors))
     return sorted(clean, key=lambda x: x["id"])
 
@@ -166,6 +171,6 @@ def build(root: Path, output: Path, audience: str = "private") -> dict:
     output.mkdir(parents=True, exist_ok=True)
     payload = {"format_version": 1, "audience": audience, "objects": graph}
     encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-    (output / "knowledge.json").write_text(encoded)
-    (output / "model-context.md").write_text(markdown_context(graph, f"Knowledge context ({audience})"))
+    (output / "knowledge.json").write_text(encoded, encoding="utf-8")
+    (output / "model-context.md").write_text(markdown_context(graph, f"Knowledge context ({audience})"), encoding="utf-8")
     return {"objects": len(graph), "withheld": withheld_ids(objects, audience), "sha256": hashlib.sha256(encoded.encode()).hexdigest()}

@@ -16,6 +16,7 @@
     "epistemic_status": {"type": "string", "enum": ["observed", "asserted", "interpreted", "derived"]},
     "created": {"type": "string", "format": "date"},
     "updated": {"type": "string", "format": "date"},
+    "written_by": {"type": "string"},
     "review_on": {"type": "string", "format": "date"},
     "kind": {"type": "string"},
     "role": {"type": "string"},
