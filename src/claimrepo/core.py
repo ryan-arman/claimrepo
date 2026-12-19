@@ -6,6 +6,8 @@ import re
 from datetime import date
 from pathlib import Path
 
+from .markdown import MarkdownError, read_fields, read_record
+
 REFERENCE_FIELDS = {"supported_by", "derived_from", "supersedes", "related", "repositories", "objectives", "dependencies", "outputs"}
 AUTHOR_FIELDS = ("created_by", "edited_by")
 SINGLE_REFERENCE_FIELDS = {"organization", "project", "subject", "source_ref", "event_for"}
@@ -14,8 +16,36 @@ TASK_STATES = ("proposed", "ready", "in_progress", "blocked", "completed", "canc
 LEVELS = {"public": 0, "private": 1, "confidential": 2}
 
 
+FORMATS = {1: ".yaml", 2: ".md"}  # 1: JSON lists of records. 2: one Markdown file per record.
+MANIFEST_SCHEMA = {"properties": {key: {"type": "string"} for key in ("pack_id", "title", "schema_repository")}}
+
+
 class ClaimRepoError(Exception):
     pass
+
+
+def object_schema() -> dict:
+    return json.loads((Path(__file__).resolve().parent / "schemas" / "object.schema.json").read_text(encoding="utf-8"))
+
+
+def read_manifest(root: Path) -> dict:
+    path = root / "claimrepo.yaml"
+    if not path.is_file(): raise ClaimRepoError(f"{root}: not a knowledge pack (no claimrepo.yaml)")
+    text = path.read_text(encoding="utf-8")
+    if text.lstrip().startswith("{"): manifest = _read_json_yaml(path)
+    else:
+        try: manifest = read_fields(text, MANIFEST_SCHEMA)
+        except MarkdownError as exc: raise ClaimRepoError(f"{path}: {exc}") from exc
+    version = manifest.get("format_version")
+    if isinstance(version, bool) or version not in FORMATS:
+        raise ClaimRepoError(f"{path}: format_version must be {' or '.join(map(str, FORMATS))}")
+    return manifest
+
+
+def record_files(root: Path, suffix: str) -> list[Path]:
+    """Files that hold records. READMEs and hidden folders are left alone."""
+    found = (path for folder in ("knowledge", "work") for path in sorted((root / folder).rglob("*" + suffix)))
+    return [path for path in found if suffix != ".md" or (path.name.lower() != "readme.md" and not any(part.startswith(".") for part in path.relative_to(root).parts))]
 
 
 def _read_json_yaml(path: Path):
@@ -27,24 +57,34 @@ def _read_json_yaml(path: Path):
 
 def load_pack(root: Path) -> tuple[dict, list[dict]]:
     root = root.resolve()
-    if not (root / "claimrepo.yaml").is_file():
-        raise ClaimRepoError(f"{root}: not a knowledge pack (no claimrepo.yaml)")
-    manifest = _read_json_yaml(root / "claimrepo.yaml")
+    manifest = read_manifest(root)
+    if manifest["format_version"] == 2: return manifest, _load_markdown(root)
     objects = []
-    for folder in ("knowledge", "work"):
-        base = root / folder
-        if not base.exists():
-            continue
-        for path in sorted(base.rglob("*.yaml")):
-            payload = _read_json_yaml(path)
-            records = payload if isinstance(payload, list) else [payload]
-            for record in records:
-                if not isinstance(record, dict):
-                    raise ClaimRepoError(f"{path}: each semantic object must be a mapping")
-                record = dict(record)
-                record["_source_file"] = str(path.relative_to(root))
-                objects.append(record)
+    for path in record_files(root, ".yaml"):
+        payload = _read_json_yaml(path)
+        records = payload if isinstance(payload, list) else [payload]
+        for record in records:
+            if not isinstance(record, dict):
+                raise ClaimRepoError(f"{path}: each record must be a mapping")
+            objects.append({**record, "_source_file": str(path.relative_to(root))})
     return manifest, objects
+
+
+def _load_markdown(root: Path) -> list[dict]:
+    if record_files(root, ".yaml"): raise ClaimRepoError(f"{root}: format 2 keeps records in .md files, but there are still .yaml records")
+    schema, links = object_schema(), REFERENCE_FIELDS | SINGLE_REFERENCE_FIELDS
+    objects, errors = [], []
+    for path in record_files(root, ".md"):
+        source = str(path.relative_to(root))
+        try: record = read_record(path.read_text(encoding="utf-8"), schema, links)
+        except (MarkdownError, UnicodeDecodeError) as exc:
+            errors.append(f"{source}: {exc}")
+            continue
+        # Links between notes go by file name, so the name has to be the id.
+        if record.get("id") != path.stem: errors.append(f"{source}: the file name has to match the id {record.get('id')!r}")
+        objects.append({**record, "_source_file": source})
+    if errors: raise ClaimRepoError("validation failed:\n- " + "\n- ".join(errors))
+    return objects
 
 
 def _check(value, schema, path):
@@ -87,11 +127,7 @@ def validate_pack(root: Path, schema_path: Path | None = None) -> list[dict]:
 
 
 def validate_records(root: Path, manifest: dict, raw: list[dict], schema_path: Path | None = None) -> list[dict]:
-    if manifest.get("format_version") != 1:
-        raise ClaimRepoError(f"{root}/claimrepo.yaml: format_version must be 1")
-    if schema_path is None:
-        schema_path = Path(__file__).resolve().parent / "schemas" / "object.schema.json"
-    schema = json.loads(schema_path.read_text())
+    schema = json.loads(schema_path.read_text(encoding="utf-8")) if schema_path else object_schema()
     errors, clean, by_id = [], [], {}
     for raw_obj in raw:
         obj = {k: v for k, v in raw_obj.items() if k != "_source_file"}
@@ -169,7 +205,7 @@ def markdown_context(objects: list[dict], title: str) -> str:
     for typ in sorted(groups):
         lines += [f"## {typ.replace('_', ' ').title()}", ""]
         for obj in groups[typ]:
-            text = obj.get("summary") or obj.get("claim_text") or obj.get("description") or str(obj.get("value", ""))
+            text = obj.get("summary") or obj.get("claim_text") or obj.get("decision") or obj.get("description") or str(obj.get("value", ""))
             lines.append(f"- **{obj['title']}** (`{obj['id']}`): {text}".rstrip())
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"

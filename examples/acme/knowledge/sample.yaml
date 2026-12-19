@@ -1,8 +1,0 @@
-[
-  {"id":"person.alex-example","type":"person","title":"Alex Example","summary":"A fictional product engineer.","visibility":"public","epistemic_status":"asserted","created":"2026-09-03","updated":"2026-09-03"},
-  {"id":"evidence.acme-release-note","type":"evidence","title":"Acme release note","summary":"Fictional release note retained outside this sample.","visibility":"private","epistemic_status":"observed","created":"2026-09-03","updated":"2026-09-03"},
-  {"id":"claim.alex-launched-widget","type":"claim","title":"Widget launch","claim_text":"Alex launched a fictional widget.","subject":"person.alex-example","supported_by":["evidence.acme-release-note"],"visibility":"public","confidence":0.9,"epistemic_status":"asserted","created":"2026-09-03","updated":"2026-09-03"},
-  {"id":"tool.acme-note-reader","type":"tool","title":"Fictional note reader","summary":"Reads fictional plain-text notes without modifying them.","visibility":"private","epistemic_status":"asserted","created":"2026-09-04","updated":"2026-09-04"},
-  {"id":"procedure.acme-review-note","type":"procedure","title":"Review a fictional note","summary":"Read the note, preserve provenance, and distinguish direct statements from interpretation.","related":["tool.acme-note-reader"],"visibility":"private","epistemic_status":"asserted","created":"2026-09-04","updated":"2026-09-04"},
-  {"id":"skill.acme-note-review","type":"skill","title":"Fictional note review","summary":"Reusable task knowledge for reviewing a note and returning a cited summary.","related":["tool.acme-note-reader","procedure.acme-review-note"],"visibility":"private","epistemic_status":"asserted","created":"2026-09-04","updated":"2026-09-04"}
-]

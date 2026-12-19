@@ -37,4 +37,4 @@ version = { attr = "claimrepo.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-claimrepo = ["schemas/*.json"]
+claimrepo = ["schemas/*.json", "view.html"]

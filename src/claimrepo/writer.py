@@ -10,12 +10,15 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import tempfile
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
-from .core import LEVELS, REFERENCE_FIELDS, SINGLE_REFERENCE_FIELDS, ClaimRepoError, load_pack, validate_pack, validate_records, visible_graph
+from .core import LEVELS, REFERENCE_FIELDS, SINGLE_REFERENCE_FIELDS, ClaimRepoError, load_pack, object_schema, record_files, validate_pack, validate_records, visible_graph
+
+from .markdown import MarkdownError, _field, edit_record, read_record, write_record
 
 # Capabilities can lead to execution, so agents may never create or change them.
 CAPABILITY_TYPES = {"tool", "procedure", "skill"}
@@ -71,6 +74,27 @@ def _record_span(text: str, object_id: str) -> tuple[int, int]:
         pos = space.match(text, end).end()
         if text[pos] == ",": pos = space.match(text, pos + 1).end()
     raise ClaimRepoError(f"record {object_id!r} moved; try again")
+
+
+def _read(text: str) -> dict:
+    return read_record(text, object_schema(), REFERENCE_FIELDS | SINGLE_REFERENCE_FIELDS)
+
+
+def _render(record: dict) -> str:
+    text = write_record(record, list(object_schema()["properties"]))
+    if _read(text) != record: raise ClaimRepoError(f"{record.get('id')}: this record cannot be written as Markdown")
+    return text
+
+
+def _edit(text: str, before: dict, after: dict) -> str:
+    changed = "the record changed while it was being edited; read it again"
+    try:
+        if _read(text) != before: raise ClaimRepoError(changed)
+        result = edit_record(text, before, after)
+        # Never trust the edit: what is saved has to read back as what was checked.
+        if _read(result) != after: raise ClaimRepoError("this change cannot be written as Markdown")
+    except MarkdownError: raise ClaimRepoError(changed) from None
+    return result
 
 
 def _dump(record: dict, like: str) -> str:
@@ -148,11 +172,12 @@ class PackWriter:
             # Also proves the id is a safe file name, since the schema allows only a-z, 0-9, dots and dashes.
             result = self._finish(manifest, raw + [{**record, "_source_file": "new record"}], object_id)
             self._check_support(record)
-            path = self.root / ADDED / f"{object_id}.yaml"
+            markdown = manifest["format_version"] == 2
+            path = self.root / ADDED / f"{object_id}{'.md' if markdown else '.yaml'}"
             if len(path.name) > 200: raise ClaimRepoError("id is too long")
             self._inside(path)
             if path.exists(): raise ClaimRepoError(f"id {object_id!r} is not available")
-            _save(path, json.dumps(record, ensure_ascii=False, allow_nan=False, indent=2) + "\n")
+            _save(path, _render(record) if markdown else json.dumps(record, ensure_ascii=False, allow_nan=False, indent=2) + "\n")
         return result
 
     def update(self, object_id: str, changes: dict, author: dict) -> dict:
@@ -190,6 +215,9 @@ class PackWriter:
             path = self.root / source
             self._inside(path)
             with open(path, encoding="utf-8", newline="") as handle: text = handle.read()
+            if manifest["format_version"] == 2:
+                _save(path, _edit(text, current, updated))
+                return result
             start, end = _record_span(text, object_id)
             if json.loads(text[start:end]) != current: raise ClaimRepoError("the record changed while it was being edited; read it again")
             _save(path, text[:start] + _dump(updated, text[start:end]) + text[end:])
@@ -198,3 +226,37 @@ class PackWriter:
     def _inside(self, path: Path) -> None:
         if path.is_symlink() or self.root not in path.resolve().parents:
             raise ClaimRepoError("records can only be written inside the pack")
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+
+
+def convert(root: Path) -> int:
+    """Turn a format 1 pack (JSON lists) into format 2 (one Markdown file per record).
+
+    Needs every record file committed, so Git can undo it.
+    """
+    root = root.resolve()
+    with _lock(root):
+        before = validate_pack(root)
+        manifest, raw = load_pack(root)
+        if manifest["format_version"] == 2: raise ClaimRepoError("this pack already uses Markdown")
+        old = record_files(root, ".yaml")
+        names = [str(path.relative_to(root)) for path in (*old, root / "claimrepo.yaml")]
+        if _git(root, "ls-files", "--error-unmatch", "--", *names).returncode or _git(root, "status", "--porcelain", "--", *names).stdout.strip():
+            raise ClaimRepoError("commit the pack to Git first, so you can undo the conversion")
+        new = {}
+        for record in raw:
+            source = Path(record.pop("_source_file"))
+            folder = source.parent if source.stem == record["id"] else source.parent / source.stem
+            new[root / folder / f"{record['id']}.md"] = _render(record)
+        for path in new:
+            if root not in path.resolve().parents or path.exists(): raise ClaimRepoError(f"{path.relative_to(root)} already exists")
+        if record_files(root, ".md"): raise ClaimRepoError("move the .md files out of knowledge/ and work/ first; format 2 reads them as records")
+        for path, text in new.items(): _save(path, text)
+        for path in old: path.unlink()
+        fields = {**manifest, "format_version": 2}
+        _save(root / "claimrepo.yaml", "".join(line + "\n" for key, value in fields.items() for line in _field(key, value)))
+        if validate_pack(root) != before: raise ClaimRepoError("the converted pack differs from the original; undo it with Git and report this")
+        return len(new)

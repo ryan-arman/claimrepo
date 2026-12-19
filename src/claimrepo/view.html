@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>claimrepo</title>
+<style>
+:root { color-scheme: light dark; --bg: #f7f8f7; --card: #fff; --ink: #18211d; --soft: #5b6761; --line: #dde2df; --mark: #0b6b4f; --warn: #9a4b00; --warnbg: #fff3e2; --track: #e3e8e5; }
+@media (prefers-color-scheme: dark) { :root { --bg: #111513; --card: #191f1c; --ink: #e8eeeb; --soft: #9aa7a1; --line: #2b3430; --mark: #5fcca5; --warn: #f2b36b; --warnbg: #33261a; --track: #2b3430; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 860px; margin: 0 auto; padding: 32px 20px 80px; }
+h1 { font-size: 26px; line-height: 1.25; margin: 0 0 4px; text-wrap: balance; }
+.level { margin: 0 0 24px; color: var(--soft); }
+.level b { color: var(--ink); }
+.tools { display: flex; flex-wrap: wrap; gap: 10px; position: sticky; top: 0; background: var(--bg); padding: 10px 0; z-index: 1; }
+input, select, button { font: inherit; color: inherit; }
+input, select { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+input { flex: 1 1 220px; min-width: 0; }
+.tab { background: none; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+.tab[aria-pressed="true"] { border-color: var(--mark); color: var(--mark); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; }
+ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.record { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin: 0 0 10px; scroll-margin-top: 70px; }
+summary { padding: 14px 16px; cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+.name { color: var(--soft); font-size: 14px; }
+.text { font-size: 17px; margin: 2px 0 8px; overflow-wrap: anywhere; }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--soft); font-size: 14px; align-items: center; }
+.meter { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.meter i { display: block; width: 64px; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.meter i b { display: block; height: 100%; background: var(--mark); }
+.flag { background: var(--warnbg); color: var(--warn); border-radius: 6px; padding: 1px 8px; }
+.more { border-top: 1px solid var(--line); padding: 12px 16px 16px; }
+.more h3 { font-size: 14px; margin: 12px 0 4px; }
+.more h3:first-child { margin-top: 0; }
+.more p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.more a { color: var(--mark); }
+dl { display: grid; grid-template-columns: minmax(90px, max-content) 1fr; gap: 4px 16px; margin: 0; font-size: 14px; }
+dt { color: var(--soft); } dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.empty { color: var(--soft); padding: 32px 0; }
+@media (max-width: 520px) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: 8px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title"></h1>
+  <p class="level" id="level"></p>
+  <div class="tools">
+    <input id="find" type="search" aria-label="Search records" placeholder="Search">
+    <select id="type" aria-label="Type of record"></select>
+    <button class="tab" id="check" aria-pressed="false" type="button"></button>
+  </div>
+  <p class="name" id="count" role="status"></p>
+  <ul id="list"></ul>
+</div>
+<script>
+"use strict";
+const data = /*DATA*/null;
+const records = data.records, byId = new Map(records.map(r => [r.id, r]));
+const LISTS = ["supported_by", "derived_from", "supersedes", "related", "repositories", "objectives", "dependencies", "outputs"];
+const SINGLE = ["organization", "project", "subject", "source_ref", "event_for"];
+const links = r => [...LISTS.flatMap(f => r[f] || []), ...SINGLE.map(f => r[f]).filter(Boolean)].filter(id => byId.has(id));
+const usedBy = new Map();
+for (const r of records) for (const id of new Set(links(r))) usedBy.set(id, [...(usedBy.get(id) || []), r.id]);
+const replaced = new Map(records.flatMap(r => (r.supersedes || []).map(id => [id, r.id])));
+const now = new Date(), today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+const words = s => String(s).replaceAll("_", " ");
+const mainText = r => r.claim_text || r.decision || r.summary || (typeof r.value === "string" ? r.value : "") || r.description || "";
+const who = a => !a ? "" : a.kind === "agent" ? ["agent", a.id, a.model].filter(Boolean).join(", ") : (a.name || a.email || a.id || "a person");
+
+function flags(r) {
+  if (replaced.has(r.id)) return ["Replaced"];
+  const found = [];
+  if (r.review_on && r.review_on <= today) found.push("Review due " + r.review_on);
+  if (r.type === "claim") {
+    if (!(r.supported_by || []).length) found.push(data.audience === "confidential" ? "No evidence" : "No evidence at this level");
+    if (r.confidence < 0.5) found.push("Low confidence");
+  }
+  return found;
+}
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter(c => c !== null && c !== ""));
+  return node;
+}
+
+function link(id) {
+  const a = el("a", { href: "#" + id, textContent: byId.get(id).title });
+  a.onclick = event => { event.preventDefault(); open(id); };
+  return a;
+}
+
+function details(r) {
+  const box = el("div", { className: "more" });
+  const section = (name, ids, withText) => {
+    ids = ids.filter(id => byId.has(id));
+    if (!ids.length) return;
+    box.append(el("h3", { textContent: name }));
+    for (const id of ids) { const t = withText ? mainText(byId.get(id)) : ""; box.append(el("p", {}, link(id), t ? ": " + t : "")); }
+  };
+  section("Evidence", r.supported_by || [], true);
+  if (replaced.has(r.id)) section("Replaced by", [replaced.get(r.id)], true);
+  section("Linked to", [...new Set(links(r))].filter(id => !(r.supported_by || []).includes(id)));
+  section("Used by", usedBy.get(r.id) || []);
+  const list = el("dl"), skip = new Set(["title", "type", "confidence", "created_by", "edited_by", ...LISTS, ...SINGLE]);
+  const row = (name, value) => { if (value !== "" && value !== undefined) list.append(el("dt", { textContent: name }), el("dd", { textContent: value })); };
+  for (const [key, value] of Object.entries(r)) if (!skip.has(key) && value !== mainText(r)) {
+    if (key === "remote_url" && /^https?:\/\//.test(value)) list.append(el("dt", { textContent: "source" }), el("dd", {}, el("a", { href: value, textContent: value, rel: "noreferrer noopener", target: "_blank" })));
+    else row(words(key), Array.isArray(value) ? value.join("\n") : typeof value === "object" ? JSON.stringify(value) : String(value));
+  }
+  row("created by", who(r.created_by));
+  row("last edited by", who(r.edited_by));
+  box.append(el("h3", { textContent: "Details" }), list);
+  return box;
+}
+
+function card(r) {
+  const facts = el("div", { className: "facts" });
+  if (r.confidence !== undefined) {
+    const fill = el("b"); fill.style.width = r.confidence * 100 + "%";
+    facts.append(el("span", { className: "meter" }, el("i", { ariaHidden: "true" }, fill), Math.round(r.confidence * 100) + "% confident"));
+  }
+  facts.append(el("span", { textContent: words(r.epistemic_status) }));
+  if (r.status) facts.append(el("span", { textContent: words(r.status) }));
+  const evidence = (r.supported_by || []).length;
+  if (evidence) facts.append(el("span", { textContent: evidence === 1 ? "1 source" : evidence + " sources" }));
+  if (data.audience !== "public") facts.append(el("span", { textContent: r.visibility }));
+  for (const flag of flags(r)) facts.append(el("span", { className: "flag", textContent: flag }));
+  const box = el("details", { className: "record", id: r.id },
+    el("summary", {}, el("div", { className: "name", textContent: words(r.type) + " · " + r.title }), el("div", { className: "text", textContent: mainText(r) || r.title }), facts));
+  box.ontoggle = () => { if (box.open && !box.querySelector(".more")) box.append(details(r)); };
+  return el("li", {}, box);
+}
+
+const find = document.getElementById("find"), type = document.getElementById("type"), check = document.getElementById("check"), list = document.getElementById("list");
+const needs = records.filter(r => flags(r).some(f => f !== "Replaced")).length;
+
+function show() {
+  const terms = find.value.toLowerCase().split(/\s+/).filter(Boolean), only = check.getAttribute("aria-pressed") === "true";
+  const found = records.filter(r => (!type.value || r.type === type.value) && (!only || flags(r).some(f => f !== "Replaced")) && terms.every(t => JSON.stringify(r).toLowerCase().includes(t)))
+    .sort((a, b) => replaced.has(a.id) - replaced.has(b.id));
+  list.replaceChildren(...found.map(card));
+  if (!found.length) list.append(el("li", { className: "empty", textContent: "No records match. Try another word, or show all types." }));
+  document.getElementById("count").textContent = found.length === 1 ? "1 record" : found.length + " records";
+}
+
+function open(id) {
+  if (!document.getElementById(id)) { find.value = ""; type.value = ""; check.setAttribute("aria-pressed", "false"); show(); }
+  const box = document.getElementById(id);
+  box.open = true;
+  box.scrollIntoView({ block: "start" });
+  box.querySelector("summary").focus({ preventScroll: true });
+}
+
+document.title = data.title + " · claimrepo";
+document.getElementById("title").textContent = data.title;
+document.getElementById("level").append("Showing what a ", el("b", { textContent: data.audience }), " reader sees.", data.audience === "public" ? "" : " Don’t publish this page.");
+const types = [...new Set(records.map(r => r.type))].sort((a, b) => (b === "claim") - (a === "claim") || a.localeCompare(b));
+type.append(new Option("All types", ""), ...types.map(t => new Option(words(t)[0].toUpperCase() + words(t).slice(1), t)));
+if (types.includes("claim")) type.value = "claim";
+check.textContent = "Needs attention (" + needs + ")";
+check.onclick = () => { const on = check.getAttribute("aria-pressed") !== "true"; check.setAttribute("aria-pressed", String(on)); if (on) type.value = ""; show(); };
+find.oninput = () => { if (find.value) type.value = ""; show(); };
+type.onchange = show;
+show();
+</script>
+</body>
+</html>

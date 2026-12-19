@@ -23,7 +23,7 @@ class PackCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.pack = Path(tmp.name) / "pack"
-        shutil.copytree(ROOT / "examples/product", self.pack)
+        shutil.copytree(ROOT / "tests/fixtures/product-v1", self.pack)
 
     def server(self, audience="private", **options):
         return ClaimRepoMCP(self.pack, None, audience, audience, **{"allow_write": True, **options})

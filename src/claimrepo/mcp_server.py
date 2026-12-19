@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
-from .core import AUTHOR_FIELDS, LEVELS, ClaimRepoError, markdown_context, validate_pack, visible_graph
+from .core import AUTHOR_FIELDS, LEVELS, ClaimRepoError, markdown_context, record_files, validate_pack, visible_graph
 from .writer import PackWriter
 
 TEXT_FIELDS = (
@@ -55,7 +55,7 @@ class ClaimRepoMCP:
         self.locations = self._load_locations(locations)
 
     def _fingerprint(self) -> tuple:
-        files = [self.pack / "claimrepo.yaml", *(path for folder in ("knowledge", "work") for path in sorted((self.pack / folder).rglob("*.yaml")))]
+        files = [self.pack / "claimrepo.yaml", *record_files(self.pack, ".yaml"), *record_files(self.pack, ".md")]
         return tuple((str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) for path in files for stat in [path.stat()])
 
     def _load(self) -> None:

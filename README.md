@@ -4,7 +4,7 @@
 
 Agents repeat whatever they find. A guess in an old note sounds as sure as a lab result, and a confidential deal sits one search away from a customer chat.
 
-claimrepo is a small knowledge base where every claim carries its evidence, its confidence, and who may see it. Agents read it over [MCP](https://modelcontextprotocol.io). The records are plain files in your Git repo.
+claimrepo is a small knowledge base where every claim carries its evidence, its confidence, and who may see it. Agents read it over [MCP](https://modelcontextprotocol.io). The records are Markdown files in your Git repo.
 
 ## See the difference
 
@@ -152,29 +152,62 @@ Even with writing on, agents can't:
 
 claimrepo checks the form of a claim, not whether it is true. An agent that reads untrusted text can be talked into recording something false, so review its changes before you rely on them.
 
+## Look through it yourself
+
+```bash
+claimrepo view examples/product
+```
+
+![The fictional Glowpost pack in the viewer: four claims, two of them flagged for attention](https://raw.githubusercontent.com/ryan-arman/claimrepo/main/docs/view.png)
+
+This opens one read-only page with search, the evidence behind each claim, and what needs attention: reviews that are due, low confidence, and missing evidence. It shows private records by default; `--audience public` shows what your customers' agent sees. The page is a single file that loads nothing from the internet. It contains the records themselves, so don't share a private one.
+
 ## Write your own
 
 A pack is a folder with a `claimrepo.yaml` and some records:
 
 ```bash
 mkdir -p my-pack/knowledge
-echo '{"format_version": 1, "pack_id": "pack.mine", "title": "My pack"}' > my-pack/claimrepo.yaml
-cat > my-pack/knowledge/api.yaml <<'JSON'
-[
-  {"id": "claim.api.uptime", "type": "claim", "title": "API uptime",
-   "claim_text": "The API was up 99.95% of the time last quarter.",
-   "supported_by": ["evidence.uptime-report"], "confidence": 0.95,
-   "visibility": "public", "epistemic_status": "observed",
-   "created": "2026-01-10", "updated": "2026-01-10"},
-  {"id": "evidence.uptime-report", "type": "evidence", "title": "Quarterly uptime report",
-   "visibility": "private", "epistemic_status": "observed",
-   "created": "2026-01-10", "updated": "2026-01-10"}
-]
-JSON
+cat > my-pack/claimrepo.yaml <<'EOF'
+format_version: 2
+pack_id: pack.mine
+title: My pack
+EOF
+cat > my-pack/knowledge/claim.api.uptime.md <<'EOF'
+---
+id: claim.api.uptime
+type: claim
+title: API uptime
+visibility: public
+confidence: 0.95
+epistemic_status: observed
+supported_by:
+  - evidence.uptime-report
+created: 2026-01-10
+updated: 2026-01-10
+---
+
+The API was up 99.95% of the time last quarter.
+EOF
+cat > my-pack/knowledge/evidence.uptime-report.md <<'EOF'
+---
+id: evidence.uptime-report
+type: evidence
+title: Quarterly uptime report
+visibility: private
+epistemic_status: observed
+created: 2026-01-10
+updated: 2026-01-10
+---
+EOF
 claimrepo validate my-pack
 ```
 
-`validate` catches broken links, missing fields and typos, so it fits in CI. Files use JSON syntax, which is also valid YAML; block-style YAML is not supported yet.
+Each record is one file, named after its id. Edit it in any text editor, and review changes on GitHub like any other Markdown. Links can also be written as `"[[evidence.uptime-report]]"`.
+
+`validate` catches broken links, missing fields and typos, so it fits in CI. The fields at the top use a small part of YAML; anything outside it is an error that names the file, never a guess. Put other notes outside `knowledge/` and `work/`.
+
+**Have a JSON pack from version 0.2?** It still works. To switch, commit it, then run `claimrepo convert my-pack`.
 
 There are record types for decisions, constraints, tasks, people, projects, tools and more. See the [schema](https://github.com/ryan-arman/claimrepo/blob/main/src/claimrepo/schemas/object.schema.json) and two fictional packs: [`product`](https://github.com/ryan-arman/claimrepo/tree/main/examples/product), used above, and [`acme`](https://github.com/ryan-arman/claimrepo/tree/main/examples/acme), which adds tools and skills.
 
@@ -204,6 +237,7 @@ Every record is `public`, `private` or `confidential`. For a given audience, cla
 ## More
 
 - [Server options](#server-options) below
+- [Bringing in what your agents already remember](https://github.com/ryan-arman/claimrepo/blob/main/docs/importing-memories.md)
 - [Mounting a pack as files with mcpfs](https://github.com/ryan-arman/claimrepo/blob/main/docs/mcpfs.md)
 - [Why the format looks like this](https://github.com/ryan-arman/claimrepo/blob/main/docs/adr/0001-minimum-semantic-representation.md)
 
@@ -218,6 +252,6 @@ The server notices edited records and uses them from the next call, with no rest
 
 ## Status
 
-Early (0.1). The format and commands may still change. [Issues and ideas](https://github.com/ryan-arman/claimrepo/issues) are welcome.
+Early. The format and commands may still change. [Issues and ideas](https://github.com/ryan-arman/claimrepo/issues) are welcome.
 
 MIT licensed. See [LICENSE](https://github.com/ryan-arman/claimrepo/blob/main/LICENSE).
