@@ -49,7 +49,7 @@ With that in front of it, an agent has what it needs to say "we think so, but no
 Requires Python 3.11 or later. There are no other dependencies.
 
 ```bash
-pip install git+https://github.com/ryan-arman/claimrepo.git
+pip install claimrepo
 git clone https://github.com/ryan-arman/claimrepo.git && cd claimrepo
 
 claimrepo build examples/product --audience public --output /tmp/customer
