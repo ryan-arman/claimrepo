@@ -1,110 +1,158 @@
 # claimrepo
 
-claimrepo is a deliberately small, model-independent knowledge layer. Human-editable source records are validated, resolved into a semantic graph, filtered by visibility, and compiled into deterministic Markdown and JSON views.
+**Give your AI agents facts they can stand behind, and secrets they can't spill.**
 
-It is not an embedding database. Claims, evidence, provenance, uncertainty, visibility, and temporal status are explicit source data; indexes are disposable outputs.
+Agents repeat whatever they find. A guess in an old note sounds as sure as a lab result, and a confidential deal sits one search away from a customer chat.
 
-> **Status:** early (0.1). The pack format and CLI may still change.
+claimrepo is a small knowledge base where every claim carries its evidence, its confidence, and who may see it. Agents read it over [MCP](https://modelcontextprotocol.io). The records are plain files in your Git repo.
 
-## Why
+## See the difference
 
-Most agent memory systems embed text chunks and retrieve whatever looks similar to the query. That is good for recall and poor for anything you need to be *right* about. Ask a vector store "is this product waterproof?" and you get the nearest paragraphs: maybe the test report, maybe an early marketing draft, maybe the same note twice. The agent then has to guess which snippet is authoritative and whether it may repeat it.
+Say you sell a bike light called Glowpost. Your notes contain a bench test, a forum post, and a retail deal nobody should know about yet. Here is what an agent gets from claimrepo when asked about each:
 
-claimrepo takes the opposite position: the things an agent must not get wrong are written down once, as records.
+| Someone asks | A customer-facing agent gets | Your internal agent gets |
+|---|---|---|
+| "Can I use it underwater?" | "Withstands heavy rain. **It is not rated for use underwater.**" Confidence 0.9 | The same claim, **plus the spray test behind it** |
+| "Is it the brightest you can buy?" | No such claim. It was never cleared for customers | The claim, at **confidence 0.4**, resting on a forum post "without measurements" |
+| "Is Tessamark going to stock it?" | **Nothing.** Not the deal, not even the retailer's name | Nothing either, unless you cleared that agent for confidential records |
 
-- **Claims are separate from evidence.** "Withstands rain" and "rated for use underwater" are different claims, each with a confidence and an epistemic status (`observed`, `asserted`, `interpreted`), and a link to the evidence that supports it.
-- **Visibility is part of the data, and it fails closed.** Every record is `public`, `private`, or `confidential`. A public build drops everything else and cuts any relationship whose target is not public, so private evidence cannot leak through a link.
-- **Output is deterministic.** The same records always compile to the same JSON and Markdown, so context handed to a model can be diffed, reviewed, and cached.
-- **It is small and dependency-free.** Standard-library Python, JSON-compatible YAML, and a local MCP server, so any MCP host can read a pack.
+Both agents read the same files. The difference is the clearance you start each server with, `--max-audience`, and the agent cannot raise it.
 
-Use it alongside retrieval, not instead of it: retrieval finds raw detail, and claimrepo states what is true and who may see it.
+Here is the internal agent's second answer, trimmed from real `get_grounded_context` output:
 
-## Examples
-
-- [`examples/acme`](https://github.com/ryan-arman/claimrepo/tree/main/examples/acme): a tiny fictional pack showing claims, private evidence, tools, procedures, and skills.
-- [`examples/product`](https://github.com/ryan-arman/claimrepo/tree/main/examples/product): a fictional bike light, showing all three visibility levels:
-  - **public:** the product and its claims, including what it is *not* rated for;
-  - **private:** the evidence behind those claims, and an unverified claim kept at low confidence with a review date;
-  - **confidential:** a retail deal under negotiation and a unit cost ceiling.
-
-Build each audience and compare (after [installing](#quick-start)):
-
-```bash
-for a in public private confidential; do
-  claimrepo build examples/product --audience $a --output /tmp/product-$a
-done
-cat /tmp/product-public/model-context.md   # 5 records; claims keep their text, evidence links are cut
+```json
+{
+  "id": "claim.glowpost.brightest",
+  "text": "Glowpost is the brightest light in its price range.",
+  "confidence": 0.4,
+  "epistemic_status": "interpreted",
+  "supported_by": [
+    {
+      "title": "Forum comparison",
+      "summary": "Fictional forum post comparing lights by eye, without measurements."
+    }
+  ]
+}
 ```
 
-## Quick start
+With that in front of it, an agent has what it needs to say "we think so, but nobody has measured it" instead of putting it in the ad.
 
-Requires Python 3.11 or later.
+## Where it helps
+
+- **Support and sales agents** answer from approved claims, including what the product does *not* do, while prices under negotiation and unannounced deals stay out of reach.
+- **Writing agents** can check each statement in a proposal, report or launch post against its evidence, and flag the ones that have none.
+- **Coding agents** can look up *why* a decision was made before undoing it. Decisions are records too, with a rationale.
+- **Several agents on one project** read the same facts, each with its own clearance, instead of keeping separate copies that drift apart.
+
+## Try it in a minute
+
+Requires Python 3.11 or later. There are no other dependencies.
 
 ```bash
 pip install claimrepo
+git clone https://github.com/ryan-arman/claimrepo.git && cd claimrepo
+
+claimrepo build examples/product --audience public --output /tmp/customer
+claimrepo build examples/product --audience confidential --output /tmp/internal
+
+cat /tmp/customer/model-context.md                 # 5 records
+diff /tmp/customer/model-context.md /tmp/internal/model-context.md
 ```
 
-To try the example packs or run the tests, work from a clone:
+The diff is everything your customers' agent will never see.
+
+## Connect your agent
+
+claimrepo runs as a local MCP server. For Claude Code:
 
 ```bash
-git clone https://github.com/ryan-arman/claimrepo.git
-cd claimrepo
-python3 -m venv .venv && source .venv/bin/activate
-pip install .
-
-claimrepo validate examples/acme
-claimrepo build examples/acme --output /tmp/acme-build
-python3 -m unittest discover -s tests
+claude mcp add glowpost -- claimrepo serve-mcp "$PWD/examples/product" \
+  --default-audience public --max-audience public
 ```
 
-A knowledge pack has a `claimrepo.yaml` manifest and JSON-compatible YAML files below `knowledge/` or `work/`. JSON is valid YAML, so the bootstrap needs no third-party runtime dependency. Install a YAML parser later if block-style YAML becomes important.
+Many other MCP clients use a config like this:
 
-To create your own pack, copy `examples/acme`, assign stable dotted IDs, record claims separately from evidence, and set `visibility` on every renderable object. Use `public`, `private`, or `confidential`. Public builds include only public objects and only relationships whose targets are also public.
+```json
+{
+  "mcpServers": {
+    "glowpost": {
+      "command": "claimrepo",
+      "args": ["serve-mcp", "/absolute/path/to/examples/product",
+               "--default-audience", "public", "--max-audience", "public"]
+    }
+  }
+}
+```
 
-**Records that would give a hidden one away are withheld.** If a record is labeled `public` but only hidden records refer to it, its presence alone is a hint, such as a retailer mentioned only in a confidential deal. `build` leaves it out and lists its ID under `withheld` in the command output.
+Now ask: *"Is Glowpost waterproof? Check glowpost before you answer."* Then change both flags to `private`, reconnect, and ask whether it's the brightest light in its class.
 
-**Still review a build before you publish it.** The filter trusts the labels you set, does not read free text, and does not catch a group of public records that link only to each other.
+Agents get read-only tools to search, fetch a record, and pull context with its evidence. They cannot change your records.
 
-claimrepo can also register external artifact collections, executable tools, repeatable procedures, and agent-facing skills. A skill is structured knowledge about how to perform a task; it should identify its tools, procedures, inputs, outputs, privacy rules, and verification expectations through explicit relationships and human-readable fields.
+## Write your own
 
-## MCP server
-
-Expose a knowledge pack to local MCP hosts over stdio:
+A pack is a folder with a `claimrepo.yaml` and some records:
 
 ```bash
-claimrepo serve-mcp /path/to/pack \
-  --locations /path/to/pack/config/locations.local.yaml \
-  --default-audience private \
-  --max-audience private
+mkdir -p my-pack/knowledge
+echo '{"format_version": 1, "pack_id": "pack.mine", "title": "My pack"}' > my-pack/claimrepo.yaml
+cat > my-pack/knowledge/api.yaml <<'JSON'
+[
+  {"id": "claim.api.uptime", "type": "claim", "title": "API uptime",
+   "claim_text": "The API was up 99.95% of the time last quarter.",
+   "supported_by": ["evidence.uptime-report"], "confidence": 0.95,
+   "visibility": "public", "epistemic_status": "observed",
+   "created": "2026-01-10", "updated": "2026-01-10"},
+  {"id": "evidence.uptime-report", "type": "evidence", "title": "Quarterly uptime report",
+   "visibility": "private", "epistemic_status": "observed",
+   "created": "2026-01-10", "updated": "2026-01-10"}
+]
+JSON
+claimrepo validate my-pack
 ```
 
-The server provides visibility-filtered hybrid lexical/fuzzy search, object retrieval, object listing, bounded Markdown context, structured grounded context with supporting evidence, registered instruction loading, and capability preparation. Requests cannot exceed the startup `--max-audience` ceiling. Arbitrary tools are never executed from semantic records. `run_capability` appears only when a runner is explicitly allowlisted with `--allow-runner`; the included `mdfind` adapter additionally requires a `read_only` capability that does not require confirmation.
+`validate` catches broken links, missing fields and typos, so it fits in CI. Files use JSON syntax, which is also valid YAML; block-style YAML is not supported yet.
 
-### Mount a pack as files with mcpfs
+There are record types for decisions, constraints, tasks, people, projects, tools and more. See the [schema](https://github.com/ryan-arman/claimrepo/blob/main/src/claimrepo/schemas/object.schema.json) and two fictional packs: [`product`](https://github.com/ryan-arman/claimrepo/tree/main/examples/product), used above, and [`acme`](https://github.com/ryan-arman/claimrepo/tree/main/examples/acme), which adds tools and skills.
 
-[mcpfs](https://github.com/openai/mcpfs) (an OpenAI developer demo, Linux only) presents any MCP server as a read-only filesystem, so agents that work through a shell can use a pack with ordinary tools: `cat` a context view, or run a claimrepo tool as a command. Nothing claimrepo-specific is needed. Install claimrepo so the `claimrepo` command is on `PATH` (`pip install claimrepo`), build mcpfs, then mount the server over stdio:
+## How is this different from RAG or agent memory?
 
-```bash
-mkdir -p /tmp/pack
-mcpfs-fusefs mount stdio:// /tmp/pack -- \
-  claimrepo serve-mcp /path/to/pack --default-audience public --max-audience public
-```
+| | Retrieval and memory tools | claimrepo |
+|---|---|---|
+| Stores | Whatever you feed it | Claims you chose to stand behind |
+| Returns | Text that looks similar | Records with confidence and evidence |
+| Access | Varies by tool | Set on every record, capped per server |
+| Same input, same output | Depends on models and indexes | Always |
+| Effort | Low: point it at your documents | Higher: someone writes the records |
 
-In another terminal:
+They work well together. Use retrieval to dig through everything, and claimrepo for the things an agent must not get wrong.
 
-```bash
-cat /tmp/pack/resources/claimrepo/context/public          # compiled Markdown context
-/tmp/pack/tools/search_knowledge --query 'battery' --limit=3
-/tmp/pack/tools/get_object --id claim.glowpost.battery-life --pretty
-fusermount3 -u -- /tmp/pack
-```
+**It's probably not for you if** you want to search a large pile of documents, or want memory that fills itself in. claimrepo suits the claims that matter enough to write down.
 
-**Set the ceiling for whoever can read the mount.** Any process that can run the mounted tools can request any audience up to `--max-audience`, and only views within that ceiling appear under `resources/`. For a sandbox, a VM, or any agent you would not show private records to, start the server with `--max-audience public`.
+## What the visibility filter does
 
-The claimrepo server loads the pack when it starts, and mcpfs discovers the catalog once at mount time, so remount after editing records or changing the ceiling. Remounting restarts the server.
+Every record is `public`, `private` or `confidential`. For a given audience, claimrepo:
 
-See [the representation ADR](https://github.com/ryan-arman/claimrepo/blob/main/docs/adr/0001-minimum-semantic-representation.md) and the [object schema](https://github.com/ryan-arman/claimrepo/blob/main/src/claimrepo/schemas/object.schema.json).
+- leaves out every record above that level, and cuts links to it;
+- also withholds a record that only hidden records mention. The retailer Tessamark is labeled public by mistake in the example, and it still doesn't leak. `build` lists these under `withheld`.
 
-## License
+**It has limits.** It trusts your labels, doesn't read free text, and doesn't catch a group of public records that link only to each other. Review a build before you publish it. The audience cap applies to agents that reach the pack through the server, so don't also give them the files.
 
-MIT. See [LICENSE](https://github.com/ryan-arman/claimrepo/blob/main/LICENSE).
+## More
+
+- [Server options](#server-options) below
+- [Mounting a pack as files with mcpfs](https://github.com/ryan-arman/claimrepo/blob/main/docs/mcpfs.md)
+- [Why the format looks like this](https://github.com/ryan-arman/claimrepo/blob/main/docs/adr/0001-minimum-semantic-representation.md)
+
+### Server options
+
+- `--max-audience` is the most a caller can ever see; `--default-audience` is what they get without asking. Both default to `private`.
+- `--locations FILE` maps source names to local folders, so agents can read the instructions attached to a tool, procedure or skill.
+- `--allow-runner` lets agents run a capability. It is off by default, and only read-only file search on macOS (`mdfind`) is supported.
+
+The server reads the pack when it starts, so restart it after editing records.
+
+## Status
+
+Early (0.1). The format and commands may still change. [Issues and ideas](https://github.com/ryan-arman/claimrepo/issues) are welcome.
+
+MIT licensed. See [LICENSE](https://github.com/ryan-arman/claimrepo/blob/main/LICENSE).
