@@ -2,7 +2,7 @@
 
 > These steps follow the mcpfs documentation. They have not been tested against a real mount yet.
 
-[mcpfs](https://github.com/openai/mcpfs) (an OpenAI developer demo, Linux only) presents any MCP server as a read-only filesystem, so agents that work through a shell can use a pack with ordinary tools: `cat` a context view, or run a claimrepo tool as a command. Nothing claimrepo-specific is needed. Install claimrepo so the `claimrepo` command is on `PATH` (`pip install claimrepo`), build mcpfs, then mount the server over stdio:
+[mcpfs](https://github.com/openai/mcpfs) (an OpenAI developer demo, Linux only) presents any MCP server as a read-only filesystem, so agents that work through a shell can use a pack with ordinary tools: `cat` a context view, or run a claimrepo tool as a command. Nothing claimrepo-specific is needed. Install claimrepo so the `claimrepo` command is on `PATH` (`pip install git+https://github.com/ryan-arman/claimrepo.git`), build mcpfs, then mount the server over stdio:
 
 ```bash
 mkdir -p /tmp/pack
