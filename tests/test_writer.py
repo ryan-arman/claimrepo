@@ -140,6 +140,27 @@ class WriterTests(PackCase):
         with self.assertRaises(ClaimRepoError) as caught: server.call_tool("add_record", {"record": CLAIM})
         self.assertNotIn("tessamark", str(caught.exception))
 
+    def test_a_running_server_picks_up_edits_made_elsewhere(self):
+        server = self.server(allow_write=False)
+        path = self.pack / "knowledge/claims.yaml"
+        original = path.read_text()
+        battery = lambda: server.call_tool("get_object", {"id": "claim.glowpost.battery-life"})["claim_text"]
+        self.assertIn("40 hours", battery())
+        path.write_text(original.replace("40 hours", "38 hours"))
+        self.assertIn("38 hours", battery())
+        self.assertIn("38 hours", server.read_resource(server.resources()[0]["uri"])["text"])
+        path.write_text(original[:-20])  # half-finished edit
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors): self.assertIn("38 hours", battery())
+        self.assertIn("last valid version", errors.getvalue())
+        path.write_text(original.replace('"visibility": "public"', '"visibility": "confidential"'))
+        with self.assertRaisesRegex(ClaimRepoError, "unavailable"): battery()
+        path.write_text(original)
+        (self.pack / "knowledge/new.yaml").write_text(json.dumps({**CLAIM, "created": TODAY, "updated": TODAY}))
+        self.assertEqual(server.call_tool("get_object", {"id": CLAIM["id"]})["title"], "Beam")
+        (self.pack / "knowledge/new.yaml").unlink()
+        with self.assertRaisesRegex(ClaimRepoError, "unavailable"): server.call_tool("get_object", {"id": CLAIM["id"]})
+
     def test_edits_by_others_survive_and_parallel_writers_do_not_clash(self):
         server = self.server()
         path = self.pack / "knowledge/claims.yaml"

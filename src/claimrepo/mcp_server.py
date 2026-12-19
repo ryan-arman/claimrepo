@@ -42,8 +42,7 @@ def _label(value: object) -> str:
 class ClaimRepoMCP:
     def __init__(self, pack: Path, locations: Path | None = None, default_audience: str = "private", max_audience: str = "private", allowed_runners: tuple[str, ...] = (), allow_write: bool = False, allow_public_write: bool = False, agent_id: str | None = None, agent_model: str | None = None):
         self.pack = pack.resolve()
-        self.objects = validate_pack(self.pack)
-        self.by_id = {obj["id"]: obj for obj in self.objects}
+        self._load()
         self.default_audience = default_audience
         self.max_audience = max_audience
         if LEVELS[default_audience] > LEVELS[max_audience]:
@@ -54,6 +53,25 @@ class ClaimRepoMCP:
         self.harness: dict[str, str] = {}
         self.call_info: dict = {}
         self.locations = self._load_locations(locations)
+
+    def _fingerprint(self) -> tuple:
+        files = [self.pack / "claimrepo.yaml", *(path for folder in ("knowledge", "work") for path in sorted((self.pack / folder).rglob("*.yaml")))]
+        return tuple((str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) for path in files for stat in [path.stat()])
+
+    def _load(self) -> None:
+        # Taken before reading, so a change made while reading is noticed next time.
+        self.seen = self._fingerprint() if (self.pack / "claimrepo.yaml").is_file() else ()
+        self.objects = validate_pack(self.pack)
+        self.by_id = {obj["id"]: obj for obj in self.objects}
+
+    def _refresh(self) -> None:
+        """Pick up edits made by people, Git or other servers since the last call."""
+        try:
+            if self._fingerprint() != self.seen: self._load()
+        except (ClaimRepoError, OSError, ValueError):
+            # Someone may be halfway through an edit: keep answering from the last valid pack.
+            # No details here, since they can name hidden records and clients may show this log.
+            print("claimrepo: the pack has changed but is not valid, so the last valid version is in use; run claimrepo validate", file=sys.stderr)
 
     @staticmethod
     def _load_locations(path: Path | None) -> dict[str, str]:
@@ -189,11 +207,11 @@ class ClaimRepoMCP:
             result = self.writer.add(arguments.get("record"), author)
         else:
             result = self.writer.update(str(arguments.get("id", "")), arguments.get("changes"), author)
-        self.objects = validate_pack(self.pack)
-        self.by_id = {obj["id"]: obj for obj in self.objects}
+        self._load()
         return {"saved": True, "record": result}
 
     def call_tool(self, name: str, arguments: dict) -> object:
+        self._refresh()
         if self.writer and name in {"add_record", "update_record"}:
             return self._write(name, arguments)
         audience = self._audience(arguments)
@@ -242,6 +260,7 @@ class ClaimRepoMCP:
         ]
 
     def read_resource(self, uri: str) -> dict:
+        self._refresh()
         prefix = "claimrepo://context/"
         if not uri.startswith(prefix) or uri[len(prefix):] not in LEVELS:
             raise ClaimRepoError(f"unknown resource {uri!r}")

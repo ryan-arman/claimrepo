@@ -214,7 +214,7 @@ Every record is `public`, `private` or `confidential`. For a given audience, cla
 - `--locations FILE` maps source names to local folders, so agents can read the instructions attached to a tool, procedure or skill.
 - `--allow-runner` lets agents run a capability. It is off by default, and only read-only file search on macOS (`mdfind`) is supported.
 
-The server reads the pack when it starts and after its own writes. Restart it when someone else edits the records.
+The server notices edited records and uses them from the next call, with no restart. If an edit leaves the pack invalid, it keeps using the last valid version and says so in its error log.
 
 ## Status
 
