@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
-from .core import LEVELS, ClaimRepoError, markdown_context, validate_pack, visible_graph
+from .core import AUTHOR_FIELDS, LEVELS, ClaimRepoError, markdown_context, validate_pack, visible_graph
 from .writer import PackWriter
 
 TEXT_FIELDS = (
@@ -34,8 +34,13 @@ def _cosine(left: set[str], right: set[str]) -> float:
     return len(left & right) / math.sqrt(len(left) * len(right))
 
 
+def _label(value: object) -> str:
+    """Keep self-reported names short and free of control characters."""
+    return re.sub(r"[^A-Za-z0-9._:/@+ \[\]-]", "", value if isinstance(value, str) else "")[:100].strip()
+
+
 class ClaimRepoMCP:
-    def __init__(self, pack: Path, locations: Path | None = None, default_audience: str = "private", max_audience: str = "private", allowed_runners: tuple[str, ...] = (), allow_write: bool = False, allow_public_write: bool = False):
+    def __init__(self, pack: Path, locations: Path | None = None, default_audience: str = "private", max_audience: str = "private", allowed_runners: tuple[str, ...] = (), allow_write: bool = False, allow_public_write: bool = False, agent_id: str | None = None, agent_model: str | None = None):
         self.pack = pack.resolve()
         self.objects = validate_pack(self.pack)
         self.by_id = {obj["id"]: obj for obj in self.objects}
@@ -45,7 +50,9 @@ class ClaimRepoMCP:
             raise ClaimRepoError("default audience cannot exceed the server visibility ceiling")
         self.allowed_runners = set(allowed_runners)
         self.writer = PackWriter(self.pack, max_audience, allow_public_write) if allow_write or allow_public_write else None
-        self.author = "agent"
+        self.agent_id, self.agent_model = agent_id, agent_model
+        self.harness: dict[str, str] = {}
+        self.call_info: dict = {}
         self.locations = self._load_locations(locations)
 
     @staticmethod
@@ -109,7 +116,7 @@ class ClaimRepoMCP:
                 "source_ref": obj.get("source_ref"),
                 "source_locator": obj.get("source_locator"),
                 "remote_url": obj.get("remote_url"),
-                **({"written_by": obj["written_by"]} if "written_by" in obj else {}),
+                **{field: obj[field] for field in AUTHOR_FIELDS if field in obj},
                 "supported_by": [
                     {"id": item["id"], "title": item["title"], "summary": item.get("summary", ""), "source_locator": item.get("source_locator"), "remote_url": item.get("remote_url")}
                     for item in evidence
@@ -156,18 +163,32 @@ class ClaimRepoMCP:
             "Change fields on one record. Read it first. Send only the fields to change; null removes an optional field. A list replaces the whole list. "
             "When new evidence changes a claim, update its text, confidence, epistemic_status and supported_by together. You cannot change id or type, or make a record more visible. " + public)
         fields = {"type": "object", "description": "Record fields as in the pack format."}
+        model = {} if self.agent_model else {"model": {"type": "string", "description": "The exact model ID you are running as, recorded with the change. Omit it if you are not sure."}}
         return [
             {"name": "add_record", "description": add, "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-             "inputSchema": {"type": "object", "properties": {"record": fields}, "required": ["record"], "additionalProperties": False}},
+             "inputSchema": {"type": "object", "properties": {"record": fields, **model}, "required": ["record"], "additionalProperties": False}},
             {"name": "update_record", "description": update, "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
-             "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "changes": fields}, "required": ["id", "changes"], "additionalProperties": False}},
+             "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "changes": fields, **model}, "required": ["id", "changes"], "additionalProperties": False}},
         ]
 
+    def _author(self, reported_model: object) -> dict:
+        """Who is writing. MCP names the harness but has no standard field for the
+        model, so take the most reliable source: whoever runs the server, then the
+        harness, then the agent's own word."""
+        author = {"kind": "agent", "id": self.agent_id or self.harness.get("harness") or "unknown", **self.harness}
+        for model, source in ((self.agent_model, "configured"), (self.call_info.get("model"), "harness"), (reported_model, "self_reported")):
+            if _label(model):
+                author.update(model=_label(model), model_source=source)
+                break
+        author["session"] = _label(self.call_info.get("session_id"))
+        return {key: value for key, value in author.items() if value}
+
     def _write(self, name: str, arguments: dict) -> dict:
+        author = self._author(arguments.get("model"))
         if name == "add_record":
-            result = self.writer.add(arguments.get("record"), self.author)
+            result = self.writer.add(arguments.get("record"), author)
         else:
-            result = self.writer.update(str(arguments.get("id", "")), arguments.get("changes"), self.author)
+            result = self.writer.update(str(arguments.get("id", "")), arguments.get("changes"), author)
         self.objects = validate_pack(self.pack)
         self.by_id = {obj["id"]: obj for obj in self.objects}
         return {"saved": True, "record": result}
@@ -235,14 +256,16 @@ class ClaimRepoMCP:
             return None
         try:
             if method == "initialize":
-                client = request.get("params", {}).get("clientInfo", {}).get("name", "")
-                client = re.sub(r"[^A-Za-z0-9._ -]", "", str(client))[:60].strip()
-                self.author = f"agent:{client}" if client else "agent"
+                client = request.get("params", {}).get("clientInfo", {})
+                self.harness = {"harness": _label(client.get("name")), "harness_version": _label(client.get("version"))}
                 result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "claimrepo", "version": __version__}}
             elif method == "ping": result = {}
             elif method == "tools/list": result = {"tools": self.tool_definitions()}
             elif method == "tools/call":
                 params = request.get("params", {})
+                # Codex describes each call here; other harnesses may send nothing.
+                info = (params.get("_meta") or {}).get("x-codex-turn-metadata")
+                self.call_info = info if isinstance(info, dict) else {}
                 payload = self.call_tool(params.get("name", ""), params.get("arguments", {}))
                 result = {"content": [{"type": "text", "text": payload if isinstance(payload, str) else json.dumps(payload, indent=2)}], "isError": False}
             elif method == "resources/list": result = {"resources": self.resources()}

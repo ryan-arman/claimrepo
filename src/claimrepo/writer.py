@@ -20,7 +20,7 @@ from .core import LEVELS, REFERENCE_FIELDS, SINGLE_REFERENCE_FIELDS, ClaimRepoEr
 # Capabilities can lead to execution, so agents may never create or change them.
 CAPABILITY_TYPES = {"tool", "procedure", "skill"}
 CAPABILITY_FIELDS = {"instructions_locator", "execution_mode", "runner", "risk_level", "requires_confirmation"}
-SERVER_FIELDS = {"created", "updated", "written_by"}
+SERVER_FIELDS = {"created", "updated", "created_by", "edited_by"}
 FIXED_FIELDS = {"id", "type"}
 ADDED = Path("knowledge") / "added"
 
@@ -81,7 +81,11 @@ def _dump(record: dict, like: str) -> str:
 
 
 class PackWriter:
-    def __init__(self, root: Path, max_audience: str, allow_public: bool = False):
+    """Writes for one author type. A person at the command line may also publish,
+    loosen visibility and manage capabilities; an agent may not."""
+
+    def __init__(self, root: Path, max_audience: str, allow_public: bool = False, human: bool = False):
+        self.human = human
         if max_audience == "public" and not allow_public:
             raise ClaimRepoError("writing needs --max-audience private or confidential: agent writes are not public by default")
         self.root, self.max_audience, self.allow_public = root.resolve(), max_audience, allow_public
@@ -97,8 +101,8 @@ class PackWriter:
         return manifest, raw, {o["id"]: o for o in visible_graph(objects, self.max_audience)}
 
     def _check_fields(self, fields: dict, fixed: set[str]) -> None:
-        blocked = set(fields) & (fixed | SERVER_FIELDS | CAPABILITY_FIELDS | {"_source_file"})
-        if blocked: raise ClaimRepoError(f"agents cannot set {', '.join(sorted(blocked))}")
+        blocked = set(fields) & (fixed | SERVER_FIELDS | {"_source_file"} | (set() if self.human else CAPABILITY_FIELDS))
+        if blocked: raise ClaimRepoError(f"these fields cannot be set here: {', '.join(sorted(blocked))}")
 
     def _check_references(self, fields: dict, visible: dict) -> None:
         for field in (REFERENCE_FIELDS | SINGLE_REFERENCE_FIELDS) & set(fields):
@@ -124,18 +128,18 @@ class PackWriter:
         visible = {o["id"]: o for o in visible_graph(objects, self.max_audience)}
         return visible.get(object_id, {"id": object_id})
 
-    def add(self, record: dict, author: str) -> dict:
+    def add(self, record: dict, author: dict) -> dict:
         if not isinstance(record, dict): raise ClaimRepoError("record must be an object")
         self._check_fields(record, set())
         # Default to the caller's own clearance: it may be repeating something it read there.
         record = {"visibility": self.max_audience, **record}
         self._check_visibility(record["visibility"])
-        if record.get("type") in CAPABILITY_TYPES: raise ClaimRepoError("agents cannot add tools, procedures or skills")
+        if not self.human and record.get("type") in CAPABILITY_TYPES: raise ClaimRepoError("agents cannot add tools, procedures or skills")
         if record.get("type") == "claim":
             for field in ("claim_text", "confidence"):
                 if field not in record: raise ClaimRepoError(f"a claim needs {field}")
         today = date.today().isoformat()
-        record = {**record, "created": today, "updated": today, "written_by": author}
+        record = {**record, "created": today, "updated": today, "created_by": author}
         with _lock(self.root):
             manifest, raw, visible = self._load()
             object_id = record.get("id")
@@ -151,7 +155,7 @@ class PackWriter:
             _save(path, json.dumps(record, ensure_ascii=False, allow_nan=False, indent=2) + "\n")
         return result
 
-    def update(self, object_id: str, changes: dict, author: str) -> dict:
+    def update(self, object_id: str, changes: dict, author: dict) -> dict:
         if not isinstance(changes, dict) or not changes: raise ClaimRepoError("changes must be an object with at least one field")
         self._check_fields(changes, FIXED_FIELDS)
         if "visibility" in changes: self._check_visibility(changes["visibility"])
@@ -160,11 +164,11 @@ class PackWriter:
             if object_id not in visible: raise ClaimRepoError(f"object {object_id!r} is unavailable")
             index = next(i for i, r in enumerate(raw) if r["id"] == object_id)
             source, current = raw[index]["_source_file"], {k: v for k, v in raw[index].items() if k != "_source_file"}
-            if current["type"] in CAPABILITY_TYPES: raise ClaimRepoError("agents cannot change tools, procedures or skills")
+            if not self.human and current["type"] in CAPABILITY_TYPES: raise ClaimRepoError("agents cannot change tools, procedures or skills")
             if current["type"] == "status_event": raise ClaimRepoError("status events are history and cannot be changed; add a new one")
             if current["visibility"] == "public" and not self.allow_public:
                 raise ClaimRepoError("this record is public and agents cannot change public records on this server; add a new claim that lists it under supersedes")
-            if "visibility" in changes and LEVELS[changes["visibility"]] < LEVELS[current["visibility"]]:
+            if not self.human and "visibility" in changes and LEVELS[changes["visibility"]] < LEVELS[current["visibility"]]:
                 raise ClaimRepoError("agents cannot make a record more visible; a person has to do that")
             self._check_references(changes, visible)
             updated = dict(current)
@@ -179,7 +183,7 @@ class PackWriter:
                 if value is None: updated.pop(field, None)
                 else: updated[field] = value
             if updated == current: raise ClaimRepoError("nothing to change")
-            updated.update(updated=date.today().isoformat(), written_by=author)
+            updated.update(updated=date.today().isoformat(), edited_by=author)
             raw[index] = {**updated, "_source_file": source}
             result = self._finish(manifest, raw, object_id)
             self._check_support(updated)
@@ -193,4 +197,4 @@ class PackWriter:
 
     def _inside(self, path: Path) -> None:
         if path.is_symlink() or self.root not in path.resolve().parents:
-            raise ClaimRepoError("agents can only write files inside the pack")
+            raise ClaimRepoError("records can only be written inside the pack")

@@ -104,17 +104,51 @@ We told a live agent (Codex) that the lab had measured Glowpost against six riva
 | Claim | "Glowpost is the brightest light in its price range." | "Glowpost ranked second in brightness among seven similarly priced lights tested with a lux meter." |
 | Confidence | 0.4 | 0.95 |
 | Evidence | A forum post | The lab report |
-| Written by | | `agent:codex-mcp-client` |
+| Last edited by | | Agent, Codex |
 
 It also closed the open task to measure brightness. The edits are ordinary file changes, so you review them with `git diff` and undo them with Git.
 
-**What agents can't do, even with writing on:**
+### Who wrote what
+
+Every record written through claimrepo says who created it (`created_by`) and who last changed it (`edited_by`). This is from a live Codex edit:
+
+```json
+"edited_by": {
+  "kind": "agent",
+  "id": "codex-mcp-client",
+  "harness": "codex-mcp-client",
+  "harness_version": "0.179.0-alpha.5.1",
+  "model": "gpt-6.3-astra",
+  "model_source": "harness"
+}
+```
+
+`model_source` says how far to trust the model name: `configured` by you with `--agent-model`, sent by the `harness`, or `self_reported` by the agent, which can be wrong. If nobody supplies it, it is left out. A session ID is kept when the harness sends one, and `--agent-id` gives an agent a name of your choosing.
+
+People get the same treatment from the command line:
+
+```bash
+claimrepo update examples/product claim.glowpost.rain '{"confidence": 0.85}' --author "Sam Example"
+```
+
+```json
+"edited_by": {"kind": "human", "name": "Sam Example"}
+```
+
+You can add `--author-email` or `--author-id`. Without any of them, claimrepo uses your Git name. **Public views show only `human` or `agent`**, never the name, email, model or session.
+
+These are labels, not proof: anyone who can edit the files or run the command can write any name. Use Git history when you need to be sure.
+
+### What agents can't do
+
+Even with writing on, agents can't:
 
 - change or publish a public record, unless you also pass `--allow-public-write`;
 - make any record more visible;
 - change or link to a record they aren't cleared to see;
 - call a claim "observed" without linking evidence;
-- add or edit tools, procedures and skills, rewrite status history, or delete records.
+- add or edit tools, procedures and skills, rewrite status history, or delete records;
+- set or change who a record says it was written by, apart from reporting their own model.
 
 claimrepo checks the form of a claim, not whether it is true. An agent that reads untrusted text can be talked into recording something false, so review its changes before you rely on them.
 

@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import shutil
 import tempfile
@@ -6,7 +8,8 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-from claimrepo.core import ClaimRepoError, validate_pack
+from claimrepo.cli import main
+from claimrepo.core import ClaimRepoError, build, validate_pack
 from claimrepo.mcp_server import ClaimRepoMCP
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +18,7 @@ EVIDENCE = {"id": "evidence.lux-test", "type": "evidence", "title": "Lux test", 
 CLAIM = {"id": "claim.glowpost.beam", "type": "claim", "title": "Beam", "claim_text": "Lights 80 metres of road.", "confidence": 0.8, "visibility": "private", "epistemic_status": "asserted", "subject": "project.glowpost"}
 
 
-class WriterTests(unittest.TestCase):
+class PackCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -34,6 +37,8 @@ class WriterTests(unittest.TestCase):
         with self.assertRaisesRegex(ClaimRepoError, pattern): call()
         self.assertEqual(self.files(), before)
 
+
+class WriterTests(PackCase):
     def test_writing_is_off_by_default(self):
         server = self.server(allow_write=False)
         self.assertFalse({"add_record", "update_record"} & {t["name"] for t in server.tool_definitions()})
@@ -45,10 +50,11 @@ class WriterTests(unittest.TestCase):
 
     def test_add_is_saved_stamped_and_readable_at_once(self):
         server = self.server()
-        server.handle({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "test-bot\n"}}})
+        server.handle({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "test-bot\n", "version": "2.1"}}})
         server.call_tool("add_record", {"record": EVIDENCE})
-        result = server.call_tool("add_record", {"record": {**CLAIM, "supported_by": ["evidence.lux-test"]}})
-        self.assertEqual((result["record"]["written_by"], result["record"]["created"]), ("agent:test-bot", TODAY))
+        result = server.call_tool("add_record", {"record": {**CLAIM, "supported_by": ["evidence.lux-test"]}, "model": "model-x"})
+        self.assertEqual(result["record"]["created"], TODAY)
+        self.assertEqual(result["record"]["created_by"], {"kind": "agent", "id": "test-bot", "harness": "test-bot", "harness_version": "2.1", "model": "model-x", "model_source": "self_reported"})
         self.assertEqual(server.call_tool("get_object", {"id": CLAIM["id"]})["claim_text"], CLAIM["claim_text"])
         self.assertTrue((self.pack / "knowledge/added/claim.glowpost.beam.yaml").is_file())
         self.assertEqual(len(validate_pack(self.pack)), 18)
@@ -115,9 +121,9 @@ class WriterTests(unittest.TestCase):
 
     def test_agents_cannot_touch_capabilities_history_or_authorship(self):
         self.refused("tools, procedures", lambda: self.add({**CLAIM, "type": "tool"}))
-        for field, value in (("runner", "mdfind"), ("instructions_locator", "x:y"), ("written_by", "someone"), ("created", "2020-01-01")):
-            self.refused("cannot set", lambda: self.add({**CLAIM, field: value}))
-        self.refused("cannot set", lambda: self.update("claim.glowpost.brightest", {"id": "claim.other"}))
+        for field, value in (("runner", "mdfind"), ("instructions_locator", "x:y"), ("created_by", {"kind": "human", "name": "someone"}), ("edited_by", {"kind": "human", "name": "someone"}), ("created", "2020-01-01")):
+            self.refused("cannot be set", lambda: self.add({**CLAIM, field: value}))
+        self.refused("cannot be set", lambda: self.update("claim.glowpost.brightest", {"id": "claim.other"}))
         self.refused("history", lambda: self.update("status.event.tessamark.negotiating", {"to_status": "won"}, audience="confidential"))
 
     def test_symlinks_cannot_lead_writes_outside_the_pack(self):
@@ -152,6 +158,53 @@ class WriterTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertIn("41 hours", path.read_text())
         self.assertEqual(len(validate_pack(self.pack)), 24)
+
+
+class AuthorTests(PackCase):
+    def cli(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out): main([args[0], str(self.pack), *args[1:]])
+        return json.loads(out.getvalue())
+
+    def test_edits_keep_the_creator_and_name_the_editor(self):
+        self.cli("add", json.dumps(CLAIM), "--author", "Sam Example", "--author-id", "sam")
+        server = self.server(agent_id="research-agent", agent_model="model-y")
+        server.handle({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "harness-z"}}})
+        record = server.call_tool("update_record", {"id": CLAIM["id"], "changes": {"confidence": 0.6}, "model": "something else"})["record"]
+        self.assertEqual(record["created_by"], {"kind": "human", "name": "Sam Example", "id": "sam"})
+        self.assertEqual(record["edited_by"], {"kind": "agent", "id": "research-agent", "harness": "harness-z", "model": "model-y", "model_source": "configured"})
+        self.assertNotIn("model", server.tool_definitions()[-1]["inputSchema"]["properties"])
+
+    def test_model_and_session_come_from_the_harness_when_it_sends_them(self):
+        server = self.server()
+        server.handle({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "codex-mcp-client"}}})
+        call = {"id": 2, "method": "tools/call", "params": {"name": "add_record", "arguments": {"record": CLAIM, "model": "guess"},
+                "_meta": {"x-codex-turn-metadata": {"model": "model-h", "session_id": "s-1"}}}}
+        author = json.loads(server.handle(call)["result"]["content"][0]["text"])["record"]["created_by"]
+        self.assertEqual((author["model"], author["model_source"], author["session"]), ("model-h", "harness", "s-1"))
+
+    def test_agent_without_any_details_is_still_marked(self):
+        self.assertEqual(self.add(CLAIM)["record"]["created_by"], {"kind": "agent", "id": "unknown"})
+
+    def test_public_views_show_the_kind_of_author_only(self):
+        self.cli("update", "claim.glowpost.rain", '{"confidence": 0.85}', "--author", "Sam Example", "--author-email", "sam@example.com")
+        public = ClaimRepoMCP(self.pack, None, "public", "public")
+        self.assertEqual(public.call_tool("get_object", {"id": "claim.glowpost.rain"})["edited_by"], {"kind": "human"})
+        build(self.pack, self.pack.parent / "out", "public")
+        self.assertNotIn("sam", (self.pack.parent / "out/knowledge.json").read_text().lower())
+        self.assertIn("Sam Example", json.dumps(self.server().call_tool("get_object", {"id": "claim.glowpost.rain"})))
+
+    def test_people_can_publish_but_still_cannot_forge_authorship(self):
+        self.assertEqual(self.cli("update", "claim.glowpost.brightest", '{"visibility": "public"}', "--author", "Sam")["visibility"], "public")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.cli("update", "claim.glowpost.rain", '{"edited_by": {"kind": "agent", "id": "x"}}', "--author", "Sam")
+
+    def test_authors_need_an_identity(self):
+        path = self.pack / "knowledge/added/x.yaml"
+        path.parent.mkdir()
+        for author in ({"kind": "human"}, {"kind": "agent", "name": "x"}, {"kind": "robot", "id": "x"}, "Sam"):
+            path.write_text(json.dumps({**CLAIM, "created": TODAY, "updated": TODAY, "created_by": author}))
+            with self.assertRaises(ClaimRepoError): validate_pack(self.pack)
 
 
 if __name__ == "__main__": unittest.main()

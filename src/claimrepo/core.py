@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 
 REFERENCE_FIELDS = {"supported_by", "derived_from", "supersedes", "related", "repositories", "objectives", "dependencies", "outputs"}
+AUTHOR_FIELDS = ("created_by", "edited_by")
 SINGLE_REFERENCE_FIELDS = {"organization", "project", "subject", "source_ref", "event_for"}
 
 TASK_STATES = ("proposed", "ready", "in_progress", "blocked", "completed", "cancelled")
@@ -99,6 +100,11 @@ def validate_records(root: Path, manifest: dict, raw: list[dict], schema_path: P
         oid = obj.get("id")
         if oid in by_id: errors.append(f"{source}: duplicate id {oid!r}; first seen in {by_id[oid]}")
         else: by_id[oid] = source
+        for field in AUTHOR_FIELDS:
+            author = obj.get(field)
+            if isinstance(author, dict) and author.get("kind") in ("human", "agent"):
+                needed = ("id",) if author["kind"] == "agent" else ("name", "email", "id")
+                if not any(author.get(key) for key in needed): errors.append(f"{source}.{field}: {author['kind']} needs {' or '.join(needed)}")
         clean.append(obj)
     ids = set(by_id)
     for obj in clean:
@@ -148,6 +154,10 @@ def visible_graph(objects: list[dict], audience: str) -> list[dict]:
             if field in item: item[field] = [ref for ref in item[field] if ref in ids]
         for field in SINGLE_REFERENCE_FIELDS:
             if field in item and item[field] not in ids: item.pop(field)
+        if audience == "public":
+            # Say whether a person or an agent wrote it, but not who.
+            for field in AUTHOR_FIELDS:
+                if field in item: item[field] = {"kind": item[field]["kind"]}
         result.append(item)
     return result
 
