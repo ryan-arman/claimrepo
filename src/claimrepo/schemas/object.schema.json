@@ -38,6 +38,17 @@
       "model_source": {"type": "string", "enum": ["configured", "harness", "self_reported"]},
       "session": {"type": "string", "minLength": 1}
     }},
+    "reviewed_by": {"type": "object", "required": ["kind"], "additionalProperties": false, "properties": {
+      "kind": {"type": "string", "enum": ["human", "agent"]},
+      "id": {"type": "string", "minLength": 1},
+      "name": {"type": "string", "minLength": 1},
+      "email": {"type": "string", "minLength": 1},
+      "harness": {"type": "string", "minLength": 1},
+      "harness_version": {"type": "string", "minLength": 1},
+      "model": {"type": "string", "minLength": 1},
+      "model_source": {"type": "string", "enum": ["configured", "harness", "self_reported"]},
+      "session": {"type": "string", "minLength": 1}
+    }},
     "review_on": {"type": "string", "format": "date"},
     "kind": {"type": "string"},
     "role": {"type": "string"},
@@ -50,6 +61,7 @@
     "supported_by": {"type": "array", "items": {"type": "string"}},
     "derived_from": {"type": "array", "items": {"type": "string"}},
     "supersedes": {"type": "array", "items": {"type": "string"}},
+    "contradicts": {"type": "array", "items": {"type": "string"}},
     "related": {"type": "array", "items": {"type": "string"}},
     "repositories": {"type": "array", "items": {"type": "string"}},
     "objectives": {"type": "array", "items": {"type": "string"}},

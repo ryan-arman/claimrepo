@@ -19,7 +19,7 @@ import re
 
 # The field each record type keeps in the body. Every other type uses summary.
 BODY_FIELDS = {"claim": "claim_text", "decision": "decision", "preference": "value"}
-LAST = ("created", "updated", "created_by", "edited_by")
+LAST = ("created", "updated", "created_by", "edited_by", "reviewed_by")
 _KEY = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?:[ ]+(.*))?$")
 _NUMBER = re.compile(r"-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")

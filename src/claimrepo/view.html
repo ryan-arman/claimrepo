@@ -40,6 +40,12 @@ summary::-webkit-details-marker { display: none; }
 .more a { color: var(--mark); }
 dl { display: grid; grid-template-columns: minmax(90px, max-content) 1fr; gap: 4px 16px; margin: 0; font-size: 14px; }
 dt { color: var(--soft); } dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.waiting { margin: 0 0 24px; }
+.waiting h2 { font-size: 18px; margin: 0 0 4px; }
+.waiting > p { margin: 0 0 12px; color: var(--soft); overflow-wrap: anywhere; }
+.waiting .more h3 { font-size: 14px; }
+.was { color: var(--soft); text-decoration: line-through; }
+code { font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .empty { color: var(--soft); padding: 32px 0; }
 @media (max-width: 520px) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: 8px; } }
 </style>
@@ -48,6 +54,7 @@ dt { color: var(--soft); } dd { margin: 0; overflow-wrap: anywhere; white-space:
 <div class="wrap">
   <h1 id="title"></h1>
   <p class="level" id="level"></p>
+  <section class="waiting" id="waiting" hidden></section>
   <div class="tools">
     <input id="find" type="search" aria-label="Search records" placeholder="Search">
     <select id="type" aria-label="Type of record"></select>
@@ -60,12 +67,13 @@ dt { color: var(--soft); } dd { margin: 0; overflow-wrap: anywhere; white-space:
 "use strict";
 const data = /*DATA*/null;
 const records = data.records, byId = new Map(records.map(r => [r.id, r]));
-const LISTS = ["supported_by", "derived_from", "supersedes", "related", "repositories", "objectives", "dependencies", "outputs"];
+const LISTS = ["supported_by", "derived_from", "supersedes", "contradicts", "related", "repositories", "objectives", "dependencies", "outputs"];
 const SINGLE = ["organization", "project", "subject", "source_ref", "event_for"];
 const links = r => [...LISTS.flatMap(f => r[f] || []), ...SINGLE.map(f => r[f]).filter(Boolean)].filter(id => byId.has(id));
 const usedBy = new Map();
 for (const r of records) for (const id of new Set(links(r))) usedBy.set(id, [...(usedBy.get(id) || []), r.id]);
-const replaced = new Map(records.flatMap(r => (r.supersedes || []).map(id => [id, r.id])));
+const replaced = new Map(Object.entries(data.notes).filter(([, n]) => n.superseded_by).map(([id, n]) => [id, n.superseded_by]));
+const conflicts = id => (data.notes[id] || {}).conflicts_with || [];
 const now = new Date(), today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
 const words = s => String(s).replaceAll("_", " ");
 const mainText = r => r.claim_text || r.decision || r.summary || (typeof r.value === "string" ? r.value : "") || r.description || "";
@@ -73,7 +81,7 @@ const who = a => !a ? "" : a.kind === "agent" ? ["agent", a.id, a.model].filter(
 
 function flags(r) {
   if (replaced.has(r.id)) return ["Replaced"];
-  const found = [];
+  const found = conflicts(r.id).length ? ["Conflicts with another record"] : [];
   if (r.review_on && r.review_on <= today) found.push("Review due " + r.review_on);
   if (r.type === "claim") {
     if (!(r.supported_by || []).length) found.push(data.audience === "confidential" ? "No evidence" : "No evidence at this level");
@@ -103,10 +111,11 @@ function details(r) {
     for (const id of ids) { const t = withText ? mainText(byId.get(id)) : ""; box.append(el("p", {}, link(id), t ? ": " + t : "")); }
   };
   section("Evidence", r.supported_by || [], true);
-  if (replaced.has(r.id)) section("Replaced by", [replaced.get(r.id)], true);
+  if (replaced.has(r.id)) section("Replaced by", replaced.get(r.id), true);
+  section("Conflicts with", conflicts(r.id), true);
   section("Linked to", [...new Set(links(r))].filter(id => !(r.supported_by || []).includes(id)));
   section("Used by", usedBy.get(r.id) || []);
-  const list = el("dl"), skip = new Set(["title", "type", "confidence", "created_by", "edited_by", ...LISTS, ...SINGLE]);
+  const list = el("dl"), skip = new Set(["title", "type", "confidence", "created_by", "edited_by", "reviewed_by", ...LISTS, ...SINGLE]);
   const row = (name, value) => { if (value !== "" && value !== undefined) list.append(el("dt", { textContent: name }), el("dd", { textContent: value })); };
   for (const [key, value] of Object.entries(r)) if (!skip.has(key) && value !== mainText(r)) {
     if (key === "remote_url" && /^https?:\/\//.test(value)) list.append(el("dt", { textContent: "source" }), el("dd", {}, el("a", { href: value, textContent: value, rel: "noreferrer noopener", target: "_blank" })));
@@ -114,6 +123,7 @@ function details(r) {
   }
   row("created by", who(r.created_by));
   row("last edited by", who(r.edited_by));
+  row("accepted by", who(r.reviewed_by));
   box.append(el("h3", { textContent: "Details" }), list);
   return box;
 }
@@ -134,6 +144,27 @@ function card(r) {
     el("summary", {}, el("div", { className: "name", textContent: words(r.type) + " · " + r.title }), el("div", { className: "text", textContent: mainText(r) || r.title }), facts));
   box.ontoggle = () => { if (box.open && !box.querySelector(".more")) box.append(details(r)); };
   return el("li", {}, box);
+}
+
+const plain = v => v === null || v === undefined || (Array.isArray(v) && !v.length) ? "nothing" : Array.isArray(v) ? v.map(x => typeof x === "object" ? JSON.stringify(x) : x).join("\n") : typeof v === "object" ? JSON.stringify(v) : String(v);
+
+function suggestion(s) {
+  const target = byId.get(s.record), box = el("div", { className: "more" });
+  for (const r of s.add) {
+    const list = el("dl");
+    for (const [key, value] of Object.entries(r)) list.append(el("dt", { textContent: words(key) }), el("dd", { textContent: plain(value) }));
+    box.append(el("h3", { textContent: "New " + words(r.type) }), list);
+  }
+  for (const c of s.changes) box.append(el("h3", { textContent: "Change " + words(c.field) }), el("p", { className: "was", textContent: plain(c.now) }), el("p", { textContent: plain(c.new) }));
+  const facts = el("div", { className: "facts" }, el("span", { textContent: "from " + who(s.by) }), el("span", { textContent: s.suggested }));
+  if (s.public.length) facts.append(el("span", { className: "flag", textContent: "The result would be public" }));
+  return el("details", { className: "record" }, el("summary", {}, el("div", { className: "name", textContent: target ? "change · " + target.title : "add · " + s.add.map(r => r.title).join(", ") }), el("div", { className: "text", textContent: s.reason }), facts), box);
+}
+
+if (data.suggestions.length) {
+  const n = data.suggestions.length, box = document.getElementById("waiting");
+  box.hidden = false;
+  box.append(el("h2", { textContent: n === 1 ? "1 suggested change" : n + " suggested changes" }), el("p", {}, "Not part of the facts until someone accepts. Run ", el("code", { textContent: "claimrepo review" }), " on this pack to decide."), ...data.suggestions.map(suggestion));
 }
 
 const find = document.getElementById("find"), type = document.getElementById("type"), check = document.getElementById("check"), list = document.getElementById("list");

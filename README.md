@@ -88,9 +88,54 @@ Now ask: *"Is Glowpost waterproof? Check glowpost before you answer."* Then chan
 
 Agents get tools to search, fetch a record, and pull context with its evidence. They cannot change your records unless you let them.
 
-## Let agents keep it up to date
+## Let agents suggest, and decide yourself
 
-Start the server with `--allow-write`, and agents can also add and correct records:
+Start the server with `--allow-suggest`, and agents can propose a correction together with the evidence for it. Nothing changes until you accept. The example pack has one waiting:
+
+```bash
+claimrepo review examples/product
+```
+
+```text
+1 of 1  2026-12-19-claim.glowpost.brightest
+  from       lab-notes-agent (agent), 2026-12-19
+  reason     The lab report from 10 March measured seven lights, and Glowpost came second. ...
+  add        evidence.lux-test
+    ...
+  change     claim.glowpost.brightest
+    confidence
+      now    0.4
+      new    0.95
+    claim_text
+      now    Glowpost is the brightest light in its price range.
+      new    Glowpost ranked second in brightness among seven similarly priced lights.
+
+[a]ccept, [r]eject, [s]kip or [q]uit?
+```
+
+- **Agents keep getting the old facts** until you accept, and are told the change is waiting.
+- **Accepting records both of you:** `edited_by` (or `created_by`) names the agent, and `reviewed_by` names you. A later edit removes `reviewed_by`, because you haven't seen that version.
+- **Agents can suggest changes to public records**, or suggest making a record public. The review marks these `PUBLIC`.
+- **If the record changed in the meantime**, accepting is refused, so an old suggestion can't undo newer work.
+
+Each suggestion is a Markdown file in `suggestions/`, so you can also commit it and discuss it in a pull request. Use `claimrepo accept` and `claimrepo reject` in scripts. An agent that can run commands on your computer can run those too, so give it the server, not the files.
+
+## When two facts disagree
+
+List one record in the other's `contradicts`, by hand or through an agent's suggestion:
+
+```yaml
+contradicts:
+  - claim.glowpost.brightest
+```
+
+From then on, an agent that fetches *either* record sees `conflicts_with` and the other side, instead of confidently repeating one of them. To settle it, add or edit the right record so that its `supersedes` lists the wrong one. The warning goes away, and the old record says what replaced it. An agent only hears about conflicts with records it is cleared to see.
+
+claimrepo doesn't look for contradictions by itself. An agent or a person has to notice one.
+
+## Let trusted agents write directly
+
+With `--allow-write`, agents add and correct records without waiting for you:
 
 ```bash
 claude mcp add glowpost-team -- claimrepo serve-mcp "$PWD/examples/product" \
@@ -141,14 +186,16 @@ These are labels, not proof: anyone who can edit the files or run the command ca
 
 ### What agents can't do
 
-Even with writing on, agents can't:
+Even with writing on, agents can't do these things directly:
 
 - change or publish a public record, unless you also pass `--allow-public-write`;
 - make any record more visible;
 - change or link to a record they aren't cleared to see;
 - call a claim "observed" without linking evidence;
 - add or edit tools, procedures and skills, rewrite status history, or delete records;
-- set or change who a record says it was written by, apart from reporting their own model.
+- set or change who a record says it was written or reviewed by, apart from reporting their own model.
+
+With `--allow-suggest`, they can suggest the first two. The other limits apply to suggestions as well.
 
 claimrepo checks the form of a claim, not whether it is true. An agent that reads untrusted text can be talked into recording something false, so review its changes before you rely on them.
 
@@ -158,9 +205,9 @@ claimrepo checks the form of a claim, not whether it is true. An agent that read
 claimrepo view examples/product
 ```
 
-![The fictional Glowpost pack in the viewer: four claims, two of them flagged for attention](https://raw.githubusercontent.com/ryan-arman/claimrepo/main/docs/view.png)
+![The fictional Glowpost pack in the viewer: one suggested change waiting, above four claims](https://raw.githubusercontent.com/ryan-arman/claimrepo/main/docs/view.png)
 
-This opens one read-only page with search, the evidence behind each claim, and what needs attention: reviews that are due, low confidence, and missing evidence. It shows private records by default; `--audience public` shows what your customers' agent sees. The page is a single file that loads nothing from the internet. It contains the records themselves, so don't share a private one.
+This opens one read-only page with search, the evidence behind each claim, and what needs attention: suggested changes, conflicts, reviews that are due, low confidence, and missing evidence. It shows private records by default; `--audience public` shows what your customers' agent sees, without suggestions. The page is a single file that loads nothing from the internet. It contains the records themselves, so don't share a private one.
 
 ## Write your own
 
@@ -244,6 +291,7 @@ Every record is `public`, `private` or `confidential`. For a given audience, cla
 ### Server options
 
 - `--max-audience` is the most a caller can ever see; `--default-audience` is what they get without asking. Both default to `private`.
+- `--allow-suggest` lets agents suggest changes, which wait in `suggestions/` for `claimrepo review`. It is off by default and works with or without `--allow-write`.
 - `--allow-write` lets agents add and change private and confidential records. `--allow-public-write` adds public ones. Both are off by default.
 - `--locations FILE` maps source names to local folders, so agents can read the instructions attached to a tool, procedure or skill.
 - `--allow-runner` lets agents run a capability. It is off by default, and only read-only file search on macOS (`mdfind`) is supported.

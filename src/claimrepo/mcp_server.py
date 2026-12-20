@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
-from .core import AUTHOR_FIELDS, LEVELS, ClaimRepoError, markdown_context, record_files, validate_pack, visible_graph
+from .core import AUTHOR_FIELDS, LEVELS, ClaimRepoError, markdown_context, record_files, standing, validate_pack, visible_graph
 from .writer import PackWriter
 
 TEXT_FIELDS = (
@@ -40,7 +40,7 @@ def _label(value: object) -> str:
 
 
 class ClaimRepoMCP:
-    def __init__(self, pack: Path, locations: Path | None = None, default_audience: str = "private", max_audience: str = "private", allowed_runners: tuple[str, ...] = (), allow_write: bool = False, allow_public_write: bool = False, agent_id: str | None = None, agent_model: str | None = None):
+    def __init__(self, pack: Path, locations: Path | None = None, default_audience: str = "private", max_audience: str = "private", allowed_runners: tuple[str, ...] = (), allow_write: bool = False, allow_public_write: bool = False, agent_id: str | None = None, agent_model: str | None = None, allow_suggest: bool = False):
         self.pack = pack.resolve()
         self._load()
         self.default_audience = default_audience
@@ -49,6 +49,8 @@ class ClaimRepoMCP:
             raise ClaimRepoError("default audience cannot exceed the server visibility ceiling")
         self.allowed_runners = set(allowed_runners)
         self.writer = PackWriter(self.pack, max_audience, allow_public_write) if allow_write or allow_public_write else None
+        # Public records can be suggested on any server: nothing changes until a person accepts.
+        self.suggester = PackWriter(self.pack, max_audience, allow_public=True, suggesting=True) if allow_suggest else None
         self.agent_id, self.agent_model = agent_id, agent_model
         self.harness: dict[str, str] = {}
         self.call_info: dict = {}
@@ -99,9 +101,18 @@ class ClaimRepoMCP:
             raise ClaimRepoError(f"object {object_id!r} is unavailable at audience {audience!r}")
         return visible[object_id]
 
+    def _with_standing(self, objects: list[dict], audience: str) -> list[dict]:
+        """Say on both sides when a record was replaced or conflicts with another."""
+        notes = standing(visible_graph(self.objects, audience))
+        return [{**obj, **notes.get(obj["id"], {})} for obj in objects]
+
     @staticmethod
     def _text(obj: dict) -> str:
         return " ".join(str(obj.get(key, "")) for key in TEXT_FIELDS).lower()
+
+    @staticmethod
+    def _main_text(obj: dict) -> str:
+        return obj.get("claim_text") or obj.get("summary") or obj.get("description") or obj.get("decision") or str(obj.get("value", ""))
 
     def search(self, query: str, audience: str, limit: int = 10, types: list[str] | None = None) -> list[dict]:
         words = {term for term in re.findall(r"[a-z0-9]+", query.lower()) if len(term) > 2}
@@ -121,14 +132,14 @@ class ClaimRepoMCP:
     def grounded_context(self, query: str, audience: str, limit: int = 8) -> dict:
         matches = self.search(query, audience, limit)
         visible = {obj["id"]: obj for obj in visible_graph(self.objects, audience)}
-        items = []
+        notes, items = standing(list(visible.values())), []
         for obj in matches:
             evidence = [visible[eid] for eid in obj.get("supported_by", []) if eid in visible]
             items.append({
                 "id": obj["id"],
                 "type": obj["type"],
                 "title": obj["title"],
-                "text": obj.get("claim_text") or obj.get("summary") or obj.get("description") or obj.get("decision") or str(obj.get("value", "")),
+                "text": self._main_text(obj),
                 "confidence": obj.get("confidence"),
                 "epistemic_status": obj.get("epistemic_status"),
                 "source_ref": obj.get("source_ref"),
@@ -139,6 +150,7 @@ class ClaimRepoMCP:
                     {"id": item["id"], "title": item["title"], "summary": item.get("summary", ""), "source_locator": item.get("source_locator"), "remote_url": item.get("remote_url")}
                     for item in evidence
                 ],
+                **{name: [{"id": ref, "title": visible[ref]["title"], "text": self._main_text(visible[ref])} for ref in refs] for name, refs in notes.get(obj["id"], {}).items()},
             })
         return {"query": query, "audience": audience, "items": items}
 
@@ -161,14 +173,28 @@ class ClaimRepoMCP:
             ("get_object", "Get one object with visibility-filtered relationships.", {"id": {"type": "string"}, "audience": audience}, ["id"]),
             ("list_objects", "List objects by type and optional status.", {"type": {"type": "string"}, "status": {"type": "string"}, "audience": audience, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
             ("get_context", "Build compact Markdown context for a question or task.", {"query": {"type": "string"}, "audience": audience, "limit": {"type": "integer", "minimum": 1, "maximum": 30}}, ["query"]),
-            ("get_grounded_context", "Return structured claims and visible supporting evidence for a question or task.", {"query": {"type": "string"}, "audience": audience, "limit": {"type": "integer", "minimum": 1, "maximum": 30}}, ["query"]),
+            ("get_grounded_context", "Return structured claims and visible supporting evidence for a question or task. If an item lists conflicts_with, report both sides instead of choosing one; if it lists superseded_by, use the newer record.", {"query": {"type": "string"}, "audience": audience, "limit": {"type": "integer", "minimum": 1, "maximum": 30}}, ["query"]),
             ("get_instructions", "Read the registered Markdown instructions for a visible tool, procedure, or skill.", {"id": {"type": "string"}, "audience": audience}, ["id"]),
             ("prepare_capability", "Return execution mode, risk, requirements, and instruction source without running anything.", {"id": {"type": "string"}, "audience": audience}, ["id"]),
         ]
         if self.allowed_runners:
             definitions.append(("run_capability", "Run an explicitly allowlisted read-only capability.", {"id": {"type": "string"}, "query": {"type": "string"}, "audience": audience}, ["id", "query"]))
         tools = [{"name": name, "description": description, "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": False}} for name, description, properties, required in definitions]
-        return tools + (self._write_definitions() if self.writer else [])
+        return tools + (self._write_definitions() if self.writer else []) + ([self._suggest_definition()] if self.suggester else [])
+
+    def _model_field(self) -> dict:
+        return {} if self.agent_model else {"model": {"type": "string", "description": "The exact model ID you are running as, recorded with the change. Omit it if you are not sure."}}
+
+    def _suggest_definition(self) -> dict:
+        description = (
+            "Suggest a change for a person to accept or reject. Nothing changes until they do, so do not tell the user it is done. Read the record first. "
+            "To change a record, send id and changes (only the fields to change; null removes one; a list replaces the whole list). To add records, send them in add, evidence before the claim that cites it. "
+            "Send both in one call when they belong together, such as new evidence and the claim it corrects. New records need id, type, title and epistemic_status; a claim also needs claim_text and confidence, and an observed claim needs supported_by. "
+            "When two records disagree and you cannot tell which is right, set contradicts on one of them to list the other. "
+            "You may suggest changes to public records, or making a record public. Give the reason in a sentence or two, with your source.")
+        properties = {"reason": {"type": "string"}, "id": {"type": "string", "description": "The record to change."}, "changes": {"type": "object"}, "add": {"type": "array", "items": {"type": "object"}}, **self._model_field()}
+        return {"name": "suggest_change", "description": description, "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+                "inputSchema": {"type": "object", "properties": properties, "required": ["reason"], "additionalProperties": False}}
 
     def _write_definitions(self) -> list[dict]:
         public = "Public records can be changed and published on this server." if self.writer.allow_public else "You cannot publish a record or change a public one; to correct a public claim, add a new claim that lists it under supersedes."
@@ -179,9 +205,10 @@ class ClaimRepoMCP:
             "Dates and authorship are filled in for you. Visibility defaults to this server's ceiling. " + public)
         update = (
             "Change fields on one record. Read it first. Send only the fields to change; null removes an optional field. A list replaces the whole list. "
-            "When new evidence changes a claim, update its text, confidence, epistemic_status and supported_by together. You cannot change id or type, or make a record more visible. " + public)
+            "When new evidence changes a claim, update its text, confidence, epistemic_status and supported_by together. "
+            "If two records disagree and you cannot tell which is right, set contradicts on one to list the other. You cannot change id or type, or make a record more visible. " + public)
         fields = {"type": "object", "description": "Record fields as in the pack format."}
-        model = {} if self.agent_model else {"model": {"type": "string", "description": "The exact model ID you are running as, recorded with the change. Omit it if you are not sure."}}
+        model = self._model_field()
         return [
             {"name": "add_record", "description": add, "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
              "inputSchema": {"type": "object", "properties": {"record": fields, **model}, "required": ["record"], "additionalProperties": False}},
@@ -214,19 +241,22 @@ class ClaimRepoMCP:
         self._refresh()
         if self.writer and name in {"add_record", "update_record"}:
             return self._write(name, arguments)
+        if self.suggester and name == "suggest_change":
+            waiting = self.suggester.suggest(arguments.get("reason"), self._author(arguments.get("model")), arguments.get("add"), arguments.get("id"), arguments.get("changes"))
+            return {"suggestion": waiting, "status": "waiting for a person to review; nothing has changed yet"}
         audience = self._audience(arguments)
         if name == "search_knowledge":
-            return self.search(str(arguments.get("query", "")), audience, int(arguments.get("limit", 10)), arguments.get("types"))
+            return self._with_standing(self.search(str(arguments.get("query", "")), audience, int(arguments.get("limit", 10)), arguments.get("types")), audience)
         if name == "get_object":
-            return self._object(str(arguments.get("id", "")), audience)
+            return self._with_standing([self._object(str(arguments.get("id", "")), audience)], audience)[0]
         if name == "list_objects":
             objects = self._visible(arguments)
             if arguments.get("type"): objects = [obj for obj in objects if obj["type"] == arguments["type"]]
             if arguments.get("status"): objects = [obj for obj in objects if obj.get("status") == arguments["status"]]
-            return objects[:max(1, min(int(arguments.get("limit", 100)), 200))]
+            return self._with_standing(objects[:max(1, min(int(arguments.get("limit", 100)), 200))], audience)
         if name == "get_context":
             matches = self.search(str(arguments.get("query", "")), audience, int(arguments.get("limit", 12)))
-            return markdown_context(matches, f"Knowledge context for: {arguments['query']}")
+            return markdown_context(matches, f"Knowledge context for: {arguments['query']}", self._visible(arguments))
         if name == "get_grounded_context":
             return self.grounded_context(str(arguments.get("query", "")), audience, int(arguments.get("limit", 8)))
         if name in {"get_instructions", "prepare_capability", "run_capability"}:
